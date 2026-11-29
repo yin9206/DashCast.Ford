@@ -58,3 +58,5 @@
 - AirPlay / MFi 协议实现参考或改编自 PlayPort、DiPlay / xcertplay
 - 内置 BigInt 采用 MIT 许可；天气数据来源 Open-Meteo（CC BY 4.0）
 - 完整版权与许可文本见 [LICENSE](LICENSE)、[NOTICE](NOTICE) 与 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)
+
+> Forked build repository for unsigned iOS IPA CI.
