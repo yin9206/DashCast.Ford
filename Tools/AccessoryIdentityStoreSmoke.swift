@@ -7,14 +7,14 @@ enum AccessoryIdentityStoreSmoke {
         let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? manager.removeItem(at: root) }
         let bundle = root.appendingPathComponent("Bundle/Identity", isDirectory: true)
-        let documents = root.appendingPathComponent("Documents", isDirectory: true)
-        let fallback = documents.appendingPathComponent("Identity", isDirectory: true)
+        // resolve(bundled:documents:) expects the Identity folder itself
+        // (documentsDirectory() already appends "Identity").
+        let fallback = root.appendingPathComponent("Documents/Identity", isDirectory: true)
         try manager.createDirectory(at: bundle, withIntermediateDirectories: true)
-        try manager.createDirectory(at: documents, withIntermediateDirectories: true)
 
         // 1. 无内置、无文档：报错并创建用户可见目录。
         do {
-            _ = try AccessoryIdentityStore.resolve(bundled: bundle, documents: documents)
+            _ = try AccessoryIdentityStore.resolve(bundled: bundle, documents: fallback)
             fatalError("missing identity accepted")
         } catch {
             precondition(manager.fileExists(atPath: fallback.path), "user-visible folder must be created")
@@ -24,7 +24,7 @@ enum AccessoryIdentityStoreSmoke {
         for name in AccessoryIdentityStore.fileNames {
             try Data([1, 2, 3]).write(to: fallback.appendingPathComponent(name))
         }
-        let docs = try AccessoryIdentityStore.resolve(bundled: bundle, documents: documents)
+        let docs = try AccessoryIdentityStore.resolve(bundled: bundle, documents: fallback)
         precondition(docs.0 == fallback && docs.1 == .documents, "documents identity must be used when bundle is empty")
 
         // 3. 仅内置完整：使用内置目录。
@@ -34,14 +34,14 @@ enum AccessoryIdentityStoreSmoke {
         for name in AccessoryIdentityStore.fileNames {
             try Data([4]).write(to: bundle.appendingPathComponent(name))
         }
-        let bundled = try AccessoryIdentityStore.resolve(bundled: bundle, documents: documents)
+        let bundled = try AccessoryIdentityStore.resolve(bundled: bundle, documents: fallback)
         precondition(bundled.0 == bundle && bundled.1 == .bundled, "bundled identity must be used when documents are empty")
 
         // 4. 文档与内置都完整：文档优先（用户显式覆盖）。
         for name in AccessoryIdentityStore.fileNames {
             try Data([1, 2, 3]).write(to: fallback.appendingPathComponent(name))
         }
-        let override = try AccessoryIdentityStore.resolve(bundled: bundle, documents: documents)
+        let override = try AccessoryIdentityStore.resolve(bundled: bundle, documents: fallback)
         precondition(override.0 == fallback && override.1 == .documents, "documents must override bundled identity")
 
         // 5. 无效证书：load 必须失败。
