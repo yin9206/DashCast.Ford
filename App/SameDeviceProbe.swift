@@ -21,6 +21,11 @@ final class SameDeviceProbe {
     private var requested = false
     private var controlConnected = false
     private var expectsLocalControl = true
+    private var sessionRequestedAt: TimeInterval = 0
+    private var retryCount = 0
+    /// 会话请求次数上限。日志证据：iOS 首次不回连时，连续密集重试均无效，
+    /// 反而会让 CarPlay 守护进程进入退化状态。因此把 3 次密集重试压缩为 2 次稀疏重试。
+    private let maxSessionRetries = 2
     var onLog: ((String) -> Void)?
     var onFinished: ((String) -> Void)?
     var onStage: ((String) -> Void)?
@@ -48,9 +53,15 @@ final class SameDeviceProbe {
                 guard let self, self.active, self.generation == run, !self.requested else { return }
                 self.finish("连接启动超时（链路=\(self.linked)，认证=\(self.authenticated)，识别=\(self.identified)）")
             }
+            // 控制连接超时：根据是否发出过 0x4301 给出分层诊断，而不是笼统提示。
             DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in
                 guard let self, self.active, self.generation == run, self.expectsLocalControl, !self.controlConnected else { return }
-                self.finish("未收到 CarPlay 控制连接，请检查 Wi-Fi 名称、密码和信道后重试。")
+                if !self.requested {
+                    self.finish("iOS 未下发 CarPlay 会话请求（0x4300），请确认 iPhone 已信任本机并忽略旧车记录后重试。")
+                } else {
+                    let waited = self.sessionRequestedAt > 0 ? Int(ProcessInfo.processInfo.systemUptime - self.sessionRequestedAt) : 45
+                    self.finish("已发出 \(self.retryCount + 1) 次会话请求，等待 \(waited) 秒仍未收到控制连接。SSID/密码/信道已正确时，通常是 iOS CarPlay 会话进入停滞：请彻底关闭 App、锁屏 1–2 分钟、开关 Wi-Fi 后再试（详见诊断日志）。")
+                }
             }
         } catch { finish("本机传输连接失败：\(error.localizedDescription)") }
     }
@@ -61,6 +72,7 @@ final class SameDeviceProbe {
         active = false; generation = UUID(); transport.stop(); transport.onData = nil; parser = IAP2Parser()
         identity = nil; configuration = nil; messageBytes = Data(); sequence = 0x10; acknowledgement = 0
         session = 1; lastPayloadSequence = nil; linked = false; authenticated = false; identified = false; requested = false; controlConnected = false
+        sessionRequestedAt = 0; retryCount = 0
     }
     func didConnectControl() {
         guard active else { return }
@@ -183,19 +195,32 @@ final class SameDeviceProbe {
                     onLog?("CarPlay availability transport \(group.id): \(value)")
                 }
             }
-            if controlConnected || (!expectsLocalControl && requested) { return }
+            // 幂等保护：0x4300 可能重复到达，已请求或已连上则不重复发 0x4301。
+            if controlConnected || requested { return }
             try requestSession(configuration)
-            if !requested && expectsLocalControl {
+            requested = true
+            sessionRequestedAt = ProcessInfo.processInfo.systemUptime
+            // 分层诊断：记录 0x4301 的关键字段（不记录密码明文），便于对比两个版本。
+            let channel = configuration.wifiChannel
+            let maskedPassword = configuration.password.isEmpty ? "开放网络" : "已设置(\(configuration.password.utf8.count)字节)"
+            onLog?(String(format: "会话请求 #%d: 回连=%@:%d SSID=%@ 信道=%d 密码=%@ 设备=%@",
+                          retryCount + 1, configuration.address, configuration.port, configuration.ssid, channel, maskedPassword, configuration.deviceID))
+            RuntimeDiagnostics.shared.record(String(format: "[0x4301] #%d 回连=%@:%d 信道=%d SSID字节=%d",
+                                                     retryCount + 1, configuration.address, configuration.port, channel, configuration.ssid.utf8.count))
+
+            if expectsLocalControl {
+                // 关键优化：只在首次请求的 6 秒后做一次"探活式"重试。日志显示首次不回连时
+                // 密集重试（3/6/9s）全部无效，因此取消密集重试，保留一次稀疏重试应对偶发丢失。
                 let run = generation
-                for delay in [3.0, 6.0, 9.0] {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                        guard let self, self.active, self.generation == run, !self.controlConnected else { return }
-                        do { try self.requestSession(configuration) }
-                        catch { self.finish("重试连接失败：\(error)") }
-                    }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) { [weak self] in
+                    guard let self, self.active, self.generation == run, !self.controlConnected,
+                          self.retryCount < self.maxSessionRetries else { return }
+                    self.retryCount += 1
+                    self.onLog?("首次会话请求 6 秒未回连，发起第 \(self.retryCount + 1) 次稀疏重试")
+                    do { try self.requestSession(configuration) }
+                    catch { self.finish("重试连接失败：\(error)") }
                 }
             }
-            requested = true
             stage(expectsLocalControl
                 ? "CarPlay session requested on \(configuration.address):\(configuration.port); awaiting TCP connection"
                 : "CarPlay requested on \(configuration.name) (\(configuration.address):\(configuration.port)). Keep this app open and check the iPad display.")

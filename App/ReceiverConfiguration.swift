@@ -37,6 +37,32 @@ struct ReceiverConfiguration {
         }
         return result
     }
+    /// 选出用于 0x4301 回连的本机地址。
+    ///
+    /// 日志证据：曾出现请求地址是 192.168.15.122（陈旧/个人热点接口），而车机与手机实际在
+    /// 192.168.43.x。iOS 只有拿到与当前 Wi-Fi 相符的地址才会回连 7000，选错必然失败。
+    /// 策略：优先与车机同 /24 网段的地址，其次 en0（WiFi），个人热点 bridge 放最后。
+    static func resolveCarPlayAddress(preferringSameSubnetAs host: String?) throws -> String {
+        let candidates = localIPv4Addresses()
+        guard !candidates.isEmpty else { throw ConfigurationError("请先让手机接入 Wi-Fi，再开启 CarPlay。") }
+        let list = candidates.joined(separator: ",")
+        RuntimeDiagnostics.shared.record("本机 IPv4 候选=[\(list)] 车机=\(host ?? "未配置")")
+        if let host, let prefix = ipv4NetworkPrefix(host),
+           let match = candidates.first(where: { ipv4NetworkPrefix($0) == prefix }) {
+            RuntimeDiagnostics.shared.record("回连地址选择与车机同网段：\(match)（/24=\(prefix)）")
+            return match
+        }
+        let chosen = candidates[0]  // localIPv4Addresses 已将 en0 置于首位
+        RuntimeDiagnostics.shared.record("回连地址选择首选接口：\(chosen)（未找到与车机同网段的地址，可能影响回连）")
+        return chosen
+    }
+
+    private static func ipv4NetworkPrefix(_ address: String) -> String? {
+        let octets = address.split(separator: ".").compactMap { UInt8($0) }
+        guard octets.count == 4 else { return nil }
+        return octets.prefix(3).map(String.init).joined(separator: ".")
+    }
+
     /// Personal Hotspot exposes an active bridge interface; never infer it from
     /// a cellular address or a hard-coded 172.20.10.x subnet.
     static func personalHotspotAddress() -> String? {

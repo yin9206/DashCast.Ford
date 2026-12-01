@@ -25,6 +25,13 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
     private var instrumentState = EasyConnSender.ConnectionState.disconnected
     private var lastVideoTime = TimeInterval(0)
     private var videoCount: UInt64 = 0
+    /// 控制连接建立后首帧等待与停滞检测：区分“控制通道连上但无画面”的重置场景。
+    private var controlConnectedAt = TimeInterval(0)
+    private var firstFrameReported = false
+    /// 首帧等待与画面停滞使用独立计数，避免互相消耗配额；两者都有硬上限，
+    /// 防止「控制已连但 iOS 不推流」时每 15 秒无限请求关键帧造成持续唤醒与耗电。
+    private var keyframeRequestAttempts = 0
+    private var stallRecoveryAttempts = 0
     private var healthTimer: DispatchSourceTimer?
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var inlineConstraints: [NSLayoutConstraint] = []
@@ -96,16 +103,15 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
         if identity is RemoteMFiIdentity { identity = nil }
         guard identity == nil else { return }
         do {
-            let bundled = Bundle.main.resourceURL?.appendingPathComponent("Identity", isDirectory: true)
-            let documents = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-            let folder = try AccessoryIdentityStore.directory(bundled: bundled, documents: documents)
+            let (folder, source) = try AccessoryIdentityStore.resolve()
             identity = try AccessoryIdentityStore.load(from: folder)
             identityError = nil
-            let source = folder == bundled ? "安装包" : "应用文件夹 Identity"
-            log("证书来源：\(source)；证书与私钥匹配，ECDSA 认证签名自检通过。")
+            log("证书来源：\(source.rawValue)（\(folder.lastPathComponent)）；证书与私钥匹配，ECDSA 认证签名自检通过。")
+            RuntimeDiagnostics.shared.record("MFi 身份载入成功 source=\(source.rawValue)")
         } catch {
             identityError = error.localizedDescription
             log("认证错误：\(error.localizedDescription)")
+            RuntimeDiagnostics.shared.record("MFi 身份载入失败：\(error.localizedDescription)")
         }
     }
     private func wireControls() {
@@ -125,7 +131,12 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
         receiver.onControlConnected = { [weak self] in
             guard let self, self.running else { return }
             self.carPlayControlConnected = true
+            self.controlConnectedAt = ProcessInfo.processInfo.systemUptime
+            self.firstFrameReported = false
+            self.keyframeRequestAttempts = 0
+            self.stallRecoveryAttempts = 0
             self.sameDevice.didConnectControl()
+            RuntimeDiagnostics.shared.record("CarPlay 控制连接已建立 uptime=\(self.controlConnectedAt)")
         }
         backgroundExperiment.onLog = { RuntimeDiagnostics.shared.record("[后台实验] " + $0) }
         silentKeepAlive.onLog = { RuntimeDiagnostics.shared.record("[静音保活] " + $0) }
@@ -140,6 +151,12 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
             do {
                 guard try self.video.enqueue(accessUnit: bytes) else { return }
                 let needsButtonRefresh = !self.displayedVideo
+                if !self.firstFrameReported {
+                    self.firstFrameReported = true
+                    let elapsed = self.controlConnectedAt > 0 ? ProcessInfo.processInfo.systemUptime - self.controlConnectedAt : -1
+                    RuntimeDiagnostics.shared.record(String(format: "CarPlay 首帧到达，控制连接后耗时=%.2fs 访问单元=%d字节", elapsed, bytes.count))
+                    self.log(String(format: "CarPlay 画面已出现（控制连接后 %.1f 秒）", elapsed))
+                }
                 self.displayedVideo = true; self.video.isHidden = false; self.dashboard.placeholder.isHidden = true
                 self.pictureInPicture.videoArrived()
                 if needsButtonRefresh { self.refreshButtons() }
@@ -391,7 +408,8 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
         }
         let value = settings
         guard !value.ssid.isEmpty, value.passwordIsKnown else { throw ConfigurationError("请先在设置中保存 Wi-Fi 名称和密码。") }
-        guard let address = ReceiverConfiguration.personalHotspotAddress() ?? ReceiverConfiguration.localIPv4Addresses().first else { throw ConfigurationError("请先让手机接入 Wi-Fi。") }
+        // 关键修复：优先选与车机同网段的本机地址，不再优先个人热点 bridge 地址。
+        let address = try ReceiverConfiguration.resolveCarPlayAddress(preferringSameSubnetAs: value.host)
         let network = try value.sharedWiFiConfiguration()
         var config = ReceiverConfiguration(address: address, ssid: network.ssid, password: network.password, wifiChannel: network.channel,
             audioEnabled: false, deviceID: ReceiverConfiguration.persistentDeviceID())
@@ -412,6 +430,7 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
         log("声音输出：iPhone；未声明虚拟 CarPlay 音频接收能力。")
         updateKeepAlive(previous: nil)
         displayedVideo = false; lastVideoTime = 0
+        controlConnectedAt = 0; firstFrameReported = false; keyframeRequestAttempts = 0; stallRecoveryAttempts = 0
         video.resumeRendering(); pictureInPicture.configure(enabled: true)
         UIApplication.shared.isIdleTimerDisabled = true; refreshButtons()
         receiver.onListening = { [weak self] port in
@@ -424,6 +443,7 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
         RuntimeDiagnostics.shared.record("CarPlay 停止：\(reason)")
         endBackgroundTask(); pictureInPicture.stop()
         running = false; carPlayControlConnected = false; musicPlayback = nil
+        controlConnectedAt = 0; firstFrameReported = false; keyframeRequestAttempts = 0; stallRecoveryAttempts = 0
         backgroundExperiment.stop()
         silentKeepAlive.stop()
         receiver.onListening = nil; sameDevice.stop(); receiver.stop(); easyConn.resetVideo()
@@ -649,8 +669,37 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
 
         4. 日志位置：
         文件 App → 我的 iPhone → ford carplay → Logs → \(logName)
+
+        5. 连接失败快速处理（依据实测日志）：
+        · 若日志出现「会话请求 #1」但没有「收到控制连接」，这是 iOS CarPlay 会话停滞，不是密码错。请彻底关闭 App、锁屏 1–2 分钟、开关 Wi-Fi 后再开。
+        · 确认回连地址与车机同网段；若「回连地址选择首选接口」出现，说明未找到同网段地址，需检查手机是否加入车机 Wi-Fi。
         """
-        showMessage(message)
+        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "导出诊断摘要", style: .default) { [weak self] _ in self?.exportDiagnosticSummary() })
+        alert.addAction(UIAlertAction(title: "好", style: .default))
+        present(alert, animated: true)
+    }
+    /// 生成包含环境、配置与最近连接链路事件的文本，通过系统分享面板导出。
+    private func exportDiagnosticSummary() {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+        let session = AVAudioSession.sharedInstance()
+        let header = """
+        === ford carplay 诊断摘要 ===
+        版本 \(version) build \(build) 时间 \(ISO8601DateFormatter().string(from: Date()))
+        本机IPv4: \(ReceiverConfiguration.localIPv4Addresses().joined(separator: ","))
+        个人热点地址: \(ReceiverConfiguration.personalHotspotAddress() ?? "无")
+        声音输出: \(session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ","))
+        车载Wi-Fi SSID: \(settings.ssid) 信道: \(settings.wifiChannel) 车机IP: \(settings.host)
+        文件日志: \(DiagnosticFileLog.shared.fileURL.lastPathComponent)
+        === 连接链路事件 ===
+        """
+        let text = header + "\n" + RecentEvents.shared.connectionSummary()
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("ford-carplay-诊断摘要.txt")
+        try? text.write(to: temp, atomically: true, encoding: .utf8)
+        let picker = UIActivityViewController(activityItems: [temp], applicationActivities: nil)
+        picker.popoverPresentationController?.sourceView = dashboard.more
+        present(picker, animated: true)
     }
     private func log(_ message: String) {
         DiagnosticFileLog.shared.append("[应用] " + message)
@@ -735,16 +784,46 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
     /// 会话断开后保持停止状态，由用户手动重新开启。
     private func sessionFailed(_ reason: String) {
         (identity as? RemoteMFiIdentity)?.clearCache()
+        let category: String
+        if reason.contains("控制连接") || reason.contains("会话请求") {
+            category = "iOS回连失败"
+        } else if reason.contains("认证") || reason.contains("配件") {
+            category = "iAP2认证失败"
+        } else if reason.contains("车机回连") || reason.contains("探测") {
+            category = "亿连通道失败"
+        } else {
+            category = "其他"
+        }
+        RuntimeDiagnostics.shared.record("会话失败分类=\(category) 原因=\(reason)")
         carPlayStageMessage = "CarPlay 会话已断开：\(reason)"
         stopCarPlay(reason: reason)
-        log("会话已断开，请手动点击开启 CarPlay；返回前台不会自动重启。")
+        log("会话已断开（\(category)），请手动点击开启 CarPlay；返回前台不会自动重启。")
     }
     private func recordHealth() {
         guard running else { return }
-        let age = lastVideoTime == 0 ? -1 : ProcessInfo.processInfo.systemUptime - lastVideoTime
-        RuntimeDiagnostics.shared.record(String(format: "运行检查 app=%d PiP=%@ 挂起=%@ 收帧=%llu 视频年龄=%.1fs 热状态=%d",
+        let now = ProcessInfo.processInfo.systemUptime
+        let age = lastVideoTime == 0 ? -1 : now - lastVideoTime
+        RuntimeDiagnostics.shared.record(String(format: "运行检查 app=%d PiP=%@ 挂起=%@ 收帧=%llu 视频年龄=%.1fs 热状态=%d 控制连接=%@ 首帧=%@",
             UIApplication.shared.applicationState.rawValue, String(pictureInPicture.isActive), String(pictureInPicture.isSuspended), videoCount, age,
-            ProcessInfo.processInfo.thermalState.rawValue) + " " + easyConn.healthSummary() + " " + PlaybackAudioSession.shared.diagnosticSummary() + " " + backgroundExperiment.diagnosticSummary + " " + silentKeepAlive.diagnosticSummary)
+            ProcessInfo.processInfo.thermalState.rawValue, String(carPlayControlConnected), String(firstFrameReported)) + " " + easyConn.healthSummary() + " " + PlaybackAudioSession.shared.diagnosticSummary() + " " + backgroundExperiment.diagnosticSummary + " " + silentKeepAlive.diagnosticSummary)
+
+        guard UIApplication.shared.applicationState == .active else { return }
+        // 控制通道已连上但迟迟没有首帧：主动请求关键帧，对应 MyCarplay 的会话再同步。
+        // 硬上限 3 次且底层 CarPlayMediaSession 已有 2 秒节流，避免无画面时持续唤醒与耗电。
+        if carPlayControlConnected && !firstFrameReported && controlConnectedAt > 0, now - controlConnectedAt > 6,
+           keyframeRequestAttempts < 3 {
+            keyframeRequestAttempts += 1
+            RuntimeDiagnostics.shared.record("控制连接后无首帧，主动请求关键帧（第 \(keyframeRequestAttempts)/3 次），等待 iOS 推流")
+            receiver.requestKeyframe()
+        }
+        // 曾有画面后停滞：重建解码器并重新同步，避免永久黑屏。独立计数，上限 3 次。
+        if firstFrameReported && age > 0 && age > 20 && stallRecoveryAttempts < 3 {
+            stallRecoveryAttempts += 1
+            RuntimeDiagnostics.shared.record("视频停滞 \(String(format: "%.1fs", age))，重建解码器并请求关键帧（第 \(stallRecoveryAttempts)/3 次）")
+            video.reset()
+            video.resumeRendering()
+            receiver.requestKeyframe()
+        }
     }
     @objc private func audioRouteChanged(_ note: Notification) {
         let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.uintValue ?? 0

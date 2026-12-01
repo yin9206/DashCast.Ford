@@ -5,7 +5,41 @@ final class RuntimeDiagnostics {
     static let shared = RuntimeDiagnostics()
     private init() {}
     func record(_ message: String) {
-        DiagnosticFileLog.shared.append("[运行] " + message)
+        let line = "[运行] " + message
+        DiagnosticFileLog.shared.append(line)
+        RecentEvents.shared.append(line)
+    }
+}
+
+/// 最近事件环形缓冲，供 UI 内即时诊断与导出摘要，不落盘到额外文件。
+final class RecentEvents {
+    static let shared = RecentEvents()
+    private let lock = NSLock()
+    private var events: [String] = []
+    private let capacity = 300
+
+    func append(_ line: String) {
+        lock.lock(); defer { lock.unlock() }
+        events.append(line)
+        if events.count > capacity { events.removeFirst(events.count - capacity) }
+    }
+
+    /// 仅提取连接链路相关事件，便于快速定位失败阶段。
+    func connectionSummary() -> String {
+        lock.lock(); defer { lock.unlock() }
+        let keys = ["0x4301", "会话请求", "iAP2", "认证", "识别", "CarPlay 可用", "控制连接", "首帧", "IPv4", "回连地址", "MFi", "停滞", "关键帧", "失败", "超时", "断开"]
+        let filtered = events.filter { line in keys.contains { line.contains($0) } }
+        return filtered.isEmpty ? "（暂无连接链路事件）" : filtered.suffix(80).joined(separator: "\n")
+    }
+
+    func all() -> String {
+        lock.lock(); defer { lock.unlock() }
+        return events.joined(separator: "\n")
+    }
+
+    func clear() {
+        lock.lock(); defer { lock.unlock() }
+        events.removeAll()
     }
 }
 

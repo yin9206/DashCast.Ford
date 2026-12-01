@@ -52,3 +52,11 @@ Identity/
 # Never publish private workspace materials
 私有文件/
 AGENTS.md
+
+# Bundled MFi identity — intentionally shipped in the app bundle.
+# Only the three files under App/Identity are whitelisted; all other key/cert
+# paths above remain ignored.
+!App/Identity/
+!App/Identity/certificate.p7b
+!App/Identity/leaf.cer
+!App/Identity/private.x963
