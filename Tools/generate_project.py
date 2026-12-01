@@ -15,7 +15,8 @@ for path in sources:
     ref = add('ref:'+relative, f'isa = PBXFileReference; lastKnownFileType = {filetype}; path = {q(relative)}; sourceTree = "<group>";')
     refs.append(ref)
     builds.append(add('build:'+relative, f'isa = PBXBuildFile; fileRef = {ref};'))
-identity = add('identity', 'isa = PBXFileReference; lastKnownFileType = folder; name = Identity; path = .local/Identity; sourceTree = "<group>";')
+# Bundled MFi identity ships from App/Identity; .local/Identity is for local overrides only.
+identity = add('identity', 'isa = PBXFileReference; lastKnownFileType = folder; name = Identity; path = App/Identity; sourceTree = "<group>";')
 refs.append(identity)
 resource = add('identity-build', f'isa = PBXBuildFile; fileRef = {identity};')
 assets = add('assets', 'isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = App/Assets.xcassets; sourceTree = "<group>";')

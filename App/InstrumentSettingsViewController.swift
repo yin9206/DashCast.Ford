@@ -134,7 +134,7 @@ final class InstrumentSettingsViewController: UITableViewController, UITextField
         guard purpose == .settings, Section(rawValue: section) == .authentication else { return nil }
         return draft.authMode == .remoteMFi
             ? "兼容 xcertplay Remote MFI 协议（GET /mfi/certificate、POST /mfi/sign、POST /mfi/reset），支持 MFI 与 BAA 证书及 Bearer Token。"
-            : "将 certificate.p7b、leaf.cer、private.x963 放入「文件 App → 我的 iPhone → ford carplay → Identity」，或切换为远程 MFi 服务。"
+            : "安装包已内置 MFi 证书，默认无需操作。可用「文件 App → 我的 iPhone → ford carplay → Identity」中的三件套覆盖内置证书，或切换为远程 MFi 服务。"
     }
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let section = Section(rawValue: indexPath.section)

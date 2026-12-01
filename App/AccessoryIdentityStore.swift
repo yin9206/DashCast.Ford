@@ -27,13 +27,15 @@ enum AccessoryIdentityStore {
         return folder
     }
 
-    /// 返回 (目录, 来源)。内置目录存在任意一份文件即被视为有效候选；
-    /// 若文档目录完整则优先文档目录，否则回退到内置目录。
+    /// 返回 (目录, 来源)。若文档目录完整则优先文档目录（用户显式覆盖），否则回退到内置目录。
     static func resolve() throws -> (URL, IdentitySource) {
+        try resolve(bundled: bundledDirectory(), documents: documentsDirectory(create: false))
+    }
+
+    /// 可注入路径的解析实现，供应用与 Smoke 测试共用，避免测试依赖 Bundle.main。
+    static func resolve(bundled: URL?, documents: URL) throws -> (URL, IdentitySource) {
         let manager = FileManager.default
-        let bundled = bundledDirectory()
         let bundledComplete = bundled.map { dir in fileNames.allSatisfy { manager.fileExists(atPath: dir.appendingPathComponent($0).path) } } ?? false
-        let documents = try documentsDirectory(create: false)
         let documentsComplete = fileNames.allSatisfy { manager.fileExists(atPath: documents.appendingPathComponent($0).path) }
 
         if documentsComplete { return (documents, .documents) }
@@ -49,26 +51,9 @@ enum AccessoryIdentityStore {
             "认证文件不完整。\(detail)请将三份文件一起放入「文件 App → ford carplay → Identity」，或重装 App 使用内置证书。"])
     }
 
-    private static func validate(folder: URL, source: IdentitySource) throws {
-        let manager = FileManager.default
-        let missing = fileNames.filter { !manager.fileExists(atPath: folder.appendingPathComponent($0).path) }
-        guard !missing.isEmpty else { return }  // 完整，交由调用方采用
-        let advice = source == .bundled
-            ? "安装包内置文件不完整，请重装 App，或用文档目录 Identity 覆盖。"
-            : "请将三份文件一起放入应用文件夹的 Identity 目录，与 Logs 同级。"
-        throw NSError(domain: "AccessoryIdentityStore", code: 1, userInfo: [NSLocalizedDescriptionKey:
-            "认证文件不完整（\(source.rawValue)）：缺少 \(missing.joined(separator: "、"))。\(advice)"])
-    }
-
     /// 兼容旧调用：返回目录，不区分来源。
     static func directory(bundled: URL?, documents: URL) throws -> URL {
-        _ = bundled
-        let manager = FileManager.default
-        let documentsComplete = fileNames.allSatisfy { manager.fileExists(atPath: documents.appendingPathComponent($0).path) }
-        if documentsComplete { return documents }
-        if let resolved = try? resolve(), resolved.1 == .bundled { return resolved.0 }
-        try validate(folder: documents, source: .documents)
-        return documents
+        try resolve(bundled: bundled, documents: documents).0
     }
 
     static func load(from folder: URL) throws -> AccessoryIdentity {

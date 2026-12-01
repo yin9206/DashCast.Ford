@@ -135,7 +135,7 @@ final class CarPlayDashboardView: UIView {
                     : "本地认证文件已校验通过，可随时开启本机 CarPlay。")
                 : (state.usingRemoteAuth
                     ? "请在「设置 → CarPlay 认证（MFi）」填写远程 MFi 服务地址并测试连接；暂未配置时也可先点「连接车机」测试亿连通道。"
-                    : "在「设置 → CarPlay 认证（MFi）」配置 xcertplay 远程 MFi 服务，或将本地三件套放入「文件 App → 我的 iPhone → ford carplay → Identity」。")
+                    : "安装包已内置 MFi 证书，正常情况下无需配置。若仍提示未就绪，请在「设置 → CarPlay 认证（MFi）」切换远程 MFi 服务，或将三件套放入「文件 App → ford carplay → Identity」覆盖内置。")
         )
         guideSteps[1].configure(
             completed: state.headUnitConnected,

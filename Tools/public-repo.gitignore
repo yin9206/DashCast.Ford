@@ -45,9 +45,16 @@ ffmpeg.exe
 offline-mfi/
 demo-server/
 appfile/
-Identity/
 *.exe
 *.apk
+
+# Bundled MFi identity is intentionally shipped from App/Identity only.
+# Other Identity folders and credential files remain ignored.
+Identity/
+!App/Identity/
+!App/Identity/certificate.p7b
+!App/Identity/leaf.cer
+!App/Identity/private.x963
 
 # Never publish private workspace materials
 私有文件/

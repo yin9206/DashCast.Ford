@@ -13,7 +13,7 @@
 
 参数仅修改本次运行的工作区，主应用与实时活动扩展使用同一版本，生成的 Xcode 项目随之更新；不会提交回仓库。
 
-构建使用 `macos-15-intel`、Xcode 16.4、Release 和 arm64 真机目标。构建及测试无第三方包下载依赖；所需 Swift 源码已包含在仓库。工作流令牌只读取仓库，不需要配置签名、证书、私钥或个人 Wi-Fi secrets。
+构建使用 `macos-15-intel`、Xcode 16.4、Release 和 arm64 真机目标。构建及测试无第三方包下载依赖；所需 Swift 源码已包含在仓库。MFi 证书三件套已随 `App/Identity/` 内置于仓库，工作流令牌只读取仓库，无需额外配置签名、证书、私钥或个人 Wi-Fi secrets。请注意内置私钥会随公开仓库分发，任何人都可提取。
 
 工作流包含项目与公开文件检查、协议测试、音频/视频测试和未签名 IPA 构建。模拟器截图为辅助检查，失败不会替代真机验证。
 
@@ -28,10 +28,11 @@
 
 IPA 未签名，安装前需要自行签名；应同时处理 `TDSCarKitActivity.appex` 实时活动扩展。应用使用非公开系统接口，当前用途是个人签名实验，不以 App Store 审核为目标。
 
-应用支持两种 CarPlay MFi 认证方式：
+应用支持三种 CarPlay MFi 认证方式（默认已内置，无需配置）：
 
-1. **远程 MFi 服务（兼容 `shilapi/xcertplay` Remote MFI 协议）**：在「设置 → CarPlay 认证（MFi）」中选择「远程 MFi 服务」，填写 `http://` 或 `https://` 服务地址及可选 Bearer Token（密钥存于系统钥匙串），支持 `GET /mfi/certificate`、`POST /mfi/sign`、`POST /mfi/reset` 及 MFI / BAA 证书，并可在设置页直接测试连通性。
-2. **本地文件（`Identity` 目录）**：优先读取安装包内 `Identity`，或放入文件 App 中「我的 iPhone → ford carplay → `Identity`」（与 `Logs` 同级）：
+1. **安装包内置（默认）**：`App/Identity/` 中已内置整套 `certificate.p7b`、`leaf.cer`、`private.x963`，注册为 bundle 资源，安装后即可开启 CarPlay。日志显示「证书来源：安装包内置」即表示生效。
+2. **远程 MFi 服务（兼容 `shilapi/xcertplay` Remote MFI 协议）**：在「设置 → CarPlay 认证（MFi）」中选择「远程 MFi 服务」，填写 `http://` 或 `https://` 服务地址及可选 Bearer Token（密钥存于系统钥匙串），支持 `GET /mfi/certificate`、`POST /mfi/sign`、`POST /mfi/reset` 及 MFI / BAA 证书，并可在设置页直接测试连通性。
+3. **本地文件覆盖（`Identity` 目录）**：加载优先级为「文档目录 → 安装包内置」。将自备的三份文件放入文件 App 中「我的 iPhone → ford carplay → `Identity`」（与 `Logs` 同级）即可覆盖内置证书，用于 A/B 验证或换证：
 
 ```text
 Identity/

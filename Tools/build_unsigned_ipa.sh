@@ -1,11 +1,12 @@
 #!/bin/bash
-# Build for physical iOS devices without signing or accessory identity material.
+# Build unsigned IPA for physical iOS devices: no code signing, but with the
+# intentionally bundled MFi identity from App/Identity included as a resource.
 set -euo pipefail
 project_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$project_root"
 
-# A fresh checkout has no Identity folder, but Xcode copies it as a resource.
-# Refuse local credentials rather than accidentally publishing them in an IPA.
+# Reject .local/Identity credentials so local keys never leak into a public IPA;
+# the release identity comes only from the bundled App/Identity folder.
 mkdir -p .local/Identity build
 if [[ -n "$(find .local/Identity -mindepth 1 -print -quit)" ]]; then
   echo "Unsigned public builds require an empty .local/Identity directory." >&2
@@ -53,9 +54,13 @@ if ext_info['CFBundleVersion'] != app_info['CFBundleVersion']:
 if ext_info['CFBundleIdentifier'] != app_info['CFBundleIdentifier'] + '.Activity':
     raise SystemExit('Unexpected Live Activity extension bundle identifier')
 identity = app / 'Identity'
-if identity.exists() and any(identity.iterdir()):
-    raise SystemExit('Identity material must not be included in a public IPA')
+bundled = {'certificate.p7b', 'leaf.cer', 'private.x963'}
+if not identity.is_dir() or {p.name for p in identity.iterdir()} != bundled:
+    raise SystemExit('Bundled MFi identity (certificate.p7b, leaf.cer, private.x963) must be included in the app')
 for path in app.rglob('*'):
+    # Allow only the three intentionally bundled identity files, no other credential material.
+    if path.parent == identity and path.name in bundled:
+        continue
     if path.name in {'embedded.mobileprovision', '_CodeSignature'} or path.suffix.lower() in {
         '.p12', '.p8', '.p7b', '.cer', '.pem', '.key', '.x963', '.mobileprovision'
     }:
