@@ -218,7 +218,7 @@ final class CarPlayDashboardView: UIView {
         title.textColor = UIColor(red: 0.11, green: 0.19, blue: 0.24, alpha: 1)
 
         let steps = [
-            DashboardGuideStepView(step: 1, title: "配置 MFi 认证（远程服务或本地文件）"),
+            DashboardGuideStepView(step: 1, title: "确认 CarPlay 认证（已内置，通常无需操作）"),
             DashboardGuideStepView(step: 2, title: "连接车机无线 Wi-Fi 与蓝牙"),
             DashboardGuideStepView(step: 3, title: "扫码或配置网络并连接车机"),
             DashboardGuideStepView(step: 4, title: "开启本机 CarPlay 并同步投屏")

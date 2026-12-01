@@ -673,22 +673,33 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
     @objc private func moreApplications() {
         let logName = DiagnosticFileLog.shared.fileURL.lastPathComponent
         let message = """
-        1. 无线亿连测试（无需认证文件）：
-        在车机以分屏/半屏打开无线亿连 → iPhone 连接车机 Wi-Fi 并允许本地网络 → 扫码或在「设置」填写 Wi-Fi 名称和密码（IP 可留空自动发现）→ 点「连接车机」，成功时车机将显示占位图。
+        ① 连接车机（无线亿连）
+          1) 车机以分屏/半屏打开「无线亿连」
+          2) iPhone 连上车机 Wi-Fi，并允许「本地网络」
+          3) 扫码，或在「设置」填 Wi-Fi 名称和密码（IP 可留空自动发现）
+          4) 点「连接车机」，成功时车机显示占位图
 
-        2. 开启本机 CarPlay（安装包已内置 MFi 证书，默认无需操作）：
-        · 内置证书：启动 App 自动加载；如需换证，把 certificate.p7b、leaf.cer、private.x963 放入「文件 App → 我的 iPhone → ford carplay → Identity」即可覆盖内置证书。
-        · 远程 MFi 服务（xcertplay API）：在「设置 → CarPlay 认证（MFi）」切换到「远程 MFi 服务」，填写服务地址和可选 Bearer Token，点「测试远程认证连接」通过后即可开启（支持 MFI v2/v3 与 BAA）。
+        ② 开启 CarPlay（已内置 MFi 证书，通常无需设置）
+          · 内置证书自动加载；如需换证，把 certificate.p7b、leaf.cer、
+            private.x963 放入「文件 App → 我的 iPhone → ford carplay → Identity」覆盖
+          · 远程 MFi（xcertplay API，支持 MFI v2/v3 与 BAA）：在
+            「设置 → CarPlay 认证（MFi）」切到「远程 MFi 服务」，填服务地址和
+            可选 Bearer Token，点「测试远程认证连接」通过后开启
 
-        3. 蒙迪欧 27 英寸屏建议：
-        默认「自动匹配车机」会按车机协商尺寸渲染；若车机全屏展开，可在「设置 → CarPlay 分辨率」选「2016 × 756（蒙迪欧半屏）」。帧率可在「设置 → CarPlay 帧率」选择上限，默认跟随车机。声音请保持手机蓝牙连接车机。
+        ③ 画质与声音（蒙迪欧 27 英寸屏）
+          · 分辨率默认「自动匹配车机」；若车机全屏展开，可在
+            「设置 → CarPlay 分辨率」选「2016 × 756（蒙迪欧半屏）」
+          · 帧率在「设置 → CarPlay 帧率」选上限，默认跟随车机
+          · 声音请保持手机蓝牙连接车机
 
-        4. 日志与诊断（已移至「设置 → 日志与诊断」）：
-        可一键导出诊断摘要或完整日志；完整日志也可在「文件 App → 我的 iPhone → ford carplay → Logs → \(logName)」查看。
+        ④ 连接失败怎么办
+          · 日志有「会话请求 #1」但无「收到控制连接」= iOS 会话停滞（非密码错）：
+            彻底关闭 App → 锁屏 1–2 分钟 → 开关 Wi-Fi → 重开
+          · 出现「回连地址选择首选接口」= 未找到同网段地址：
+            检查手机是否已加入车机 Wi-Fi
 
-        5. 连接失败快速处理（依据实测日志）：
-        · 若日志出现「会话请求 #1」但没有「收到控制连接」，这是 iOS CarPlay 会话停滞，不是密码错。请彻底关闭 App、锁屏 1–2 分钟、开关 Wi-Fi 后再开。
-        · 确认回连地址与车机同网段；若「回连地址选择首选接口」出现，说明未找到同网段地址，需检查手机是否加入车机 Wi-Fi。
+        日志与诊断：「设置 → 日志与诊断」可导出摘要或完整日志；
+        完整日志也在「文件 App → 我的 iPhone → ford carplay → Logs → \(logName)」
         """
         let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "去设置", style: .default) { [weak self] _ in
