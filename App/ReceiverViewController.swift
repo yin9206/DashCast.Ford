@@ -660,46 +660,26 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
         1. 无线亿连测试（无需认证文件）：
         在车机以分屏/半屏打开无线亿连 → iPhone 连接车机 Wi-Fi 并允许本地网络 → 扫码或在「设置」填写 Wi-Fi 名称和密码（IP 可留空自动发现）→ 点「连接车机」，成功时车机将显示占位图。
 
-        2. 开启本机 CarPlay（两种认证方式任选其一）：
-        · 远程 MFi 服务（xcertplay API）：在「设置 → CarPlay 认证（MFi）」选择「远程 MFi 服务」，填写服务地址和可选 Bearer Token，点「测试远程认证连接」通过后即可开启 CarPlay（支持 MFI v2/v3 与 BAA）。
-        · 本地文件：将 certificate.p7b、leaf.cer、private.x963 放入「文件 App → 我的 iPhone → ford carplay → Identity」后返回本页。
+        2. 开启本机 CarPlay（安装包已内置 MFi 证书，默认无需操作）：
+        · 内置证书：启动 App 自动加载；如需换证，把 certificate.p7b、leaf.cer、private.x963 放入「文件 App → 我的 iPhone → ford carplay → Identity」即可覆盖内置证书。
+        · 远程 MFi 服务（xcertplay API）：在「设置 → CarPlay 认证（MFi）」切换到「远程 MFi 服务」，填写服务地址和可选 Bearer Token，点「测试远程认证连接」通过后即可开启（支持 MFI v2/v3 与 BAA）。
 
         3. 蒙迪欧 27 英寸屏建议：
         默认「自动匹配车机」会按车机协商尺寸渲染；若车机全屏展开，可在「设置 → CarPlay 分辨率」选「2016 × 756（蒙迪欧半屏）」。声音请保持手机蓝牙连接车机。
 
-        4. 日志位置：
-        文件 App → 我的 iPhone → ford carplay → Logs → \(logName)
+        4. 日志与诊断（已移至「设置 → 日志与诊断」）：
+        可一键导出诊断摘要或完整日志；完整日志也可在「文件 App → 我的 iPhone → ford carplay → Logs → \(logName)」查看。
 
         5. 连接失败快速处理（依据实测日志）：
         · 若日志出现「会话请求 #1」但没有「收到控制连接」，这是 iOS CarPlay 会话停滞，不是密码错。请彻底关闭 App、锁屏 1–2 分钟、开关 Wi-Fi 后再开。
         · 确认回连地址与车机同网段；若「回连地址选择首选接口」出现，说明未找到同网段地址，需检查手机是否加入车机 Wi-Fi。
         """
         let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "导出诊断摘要", style: .default) { [weak self] _ in self?.exportDiagnosticSummary() })
+        alert.addAction(UIAlertAction(title: "去设置", style: .default) { [weak self] _ in
+            DispatchQueue.main.async { self?.presentForm(.settings) }
+        })
         alert.addAction(UIAlertAction(title: "好", style: .default))
         present(alert, animated: true)
-    }
-    /// 生成包含环境、配置与最近连接链路事件的文本，通过系统分享面板导出。
-    private func exportDiagnosticSummary() {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
-        let session = AVAudioSession.sharedInstance()
-        let header = """
-        === ford carplay 诊断摘要 ===
-        版本 \(version) build \(build) 时间 \(ISO8601DateFormatter().string(from: Date()))
-        本机IPv4: \(ReceiverConfiguration.localIPv4Addresses().joined(separator: ","))
-        个人热点地址: \(ReceiverConfiguration.personalHotspotAddress() ?? "无")
-        声音输出: \(session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ","))
-        车载Wi-Fi SSID: \(settings.ssid) 信道: \(settings.wifiChannel) 车机IP: \(settings.host)
-        文件日志: \(DiagnosticFileLog.shared.fileURL.lastPathComponent)
-        === 连接链路事件 ===
-        """
-        let text = header + "\n" + RecentEvents.shared.connectionSummary()
-        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("ford-carplay-诊断摘要.txt")
-        try? text.write(to: temp, atomically: true, encoding: .utf8)
-        let picker = UIActivityViewController(activityItems: [temp], applicationActivities: nil)
-        picker.popoverPresentationController?.sourceView = dashboard.more
-        present(picker, animated: true)
     }
     private func log(_ message: String) {
         DiagnosticFileLog.shared.append("[应用] " + message)

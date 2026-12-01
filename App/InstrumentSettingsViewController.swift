@@ -5,7 +5,7 @@ import AVFoundation
 final class InstrumentSettingsViewController: UITableViewController, UITextFieldDelegate {
     enum Purpose { case settings, connect }
     private enum Section: Int, CaseIterable {
-        case network, instrument, automatic, carPlay, authentication, background, weather, about
+        case network, instrument, automatic, carPlay, authentication, background, weather, diagnostics, about
         var title: String {
             switch self {
             case .network: return "网络设置"
@@ -15,6 +15,7 @@ final class InstrumentSettingsViewController: UITableViewController, UITextField
             case .authentication: return "CarPlay 认证（MFi）"
             case .background: return "后台保活"
             case .weather: return "天气"
+            case .diagnostics: return "日志与诊断"
             case .about: return "关于"
             }
         }
@@ -123,6 +124,7 @@ final class InstrumentSettingsViewController: UITableViewController, UITextField
         case .authentication: return draft.authMode == .remoteMFi ? 4 : 2
         case .background: return 3
         case .weather: return 2
+        case .diagnostics: return 3
         case .about: return 1
         }
     }
@@ -141,7 +143,7 @@ final class InstrumentSettingsViewController: UITableViewController, UITextField
         let detail = purpose == .settings && (
             (section == .carPlay && [0,1,3].contains(indexPath.row))
             || (section == .authentication && (indexPath.row == 0 || (draft.authMode == .localFiles && indexPath.row == 1)))
-            || section == .weather || section == .about
+            || section == .weather || section == .diagnostics || section == .about
         )
         let cell = UITableViewCell(style: detail ? .value1 : .default, reuseIdentifier: nil)
         cell.selectionStyle = .none
@@ -218,6 +220,23 @@ final class InstrumentSettingsViewController: UITableViewController, UITextField
                 cell.detailTextLabel?.adjustsFontSizeToFitWidth = true
             }
             cell.accessoryType = .disclosureIndicator; cell.selectionStyle = .default
+        } else if section == .diagnostics {
+            switch indexPath.row {
+            case 0:
+                cell.textLabel?.text = "导出诊断摘要"
+                cell.textLabel?.textColor = .systemBlue
+                cell.selectionStyle = .default
+            case 1:
+                cell.textLabel?.text = "导出完整日志"
+                cell.detailTextLabel?.text = DiagnosticFileLog.shared.fileURL.lastPathComponent
+                cell.detailTextLabel?.adjustsFontSizeToFitWidth = true
+                cell.selectionStyle = .default
+                cell.accessoryType = .disclosureIndicator
+            default:
+                cell.textLabel?.text = "日志位置"
+                cell.detailTextLabel?.text = "文件 App → ford carplay → Logs"
+                cell.detailTextLabel?.adjustsFontSizeToFitWidth = true
+            }
         } else {
             let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
             let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
@@ -236,8 +255,56 @@ final class InstrumentSettingsViewController: UITableViewController, UITextField
         } else if indexPath.section == Section.weather.rawValue {
             if indexPath.row == 0 { chooseWeatherCache() }
             else if let url = URL(string: "https://open-meteo.com/") { UIApplication.shared.open(url) }
+        } else if indexPath.section == Section.diagnostics.rawValue {
+            if indexPath.row == 0 { exportDiagnosticSummary(at: indexPath) }
+            else if indexPath.row == 1 { shareFullLog(at: indexPath) }
         }
     }
+    /// 生成包含环境、配置与最近连接链路事件的文本，通过系统分享面板导出。
+    private func exportDiagnosticSummary(at indexPath: IndexPath) {
+        view.endEditing(true)
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+        let session = AVAudioSession.sharedInstance()
+        let header = """
+        === ford carplay 诊断摘要 ===
+        版本 \(version) build \(build) 时间 \(ISO8601DateFormatter().string(from: Date()))
+        本机IPv4: \(ReceiverConfiguration.localIPv4Addresses().joined(separator: ","))
+        个人热点地址: \(ReceiverConfiguration.personalHotspotAddress() ?? "无")
+        声音输出: \(session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ","))
+        车载Wi-Fi SSID: \(draft.ssid) 信道: \(draft.wifiChannel) 车机IP: \(draft.host)
+        文件日志: \(DiagnosticFileLog.shared.fileURL.lastPathComponent)
+        === 连接链路事件 ===
+        """
+        let text = header + "\n" + RecentEvents.shared.connectionSummary()
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("ford-carplay-诊断摘要.txt")
+        try? text.write(to: temp, atomically: true, encoding: .utf8)
+        let picker = UIActivityViewController(activityItems: [temp], applicationActivities: nil)
+        presentShareSheet(picker, at: indexPath)
+    }
+
+    /// 分享当前会话的完整日志文件，便于排查时直接发送。
+    private func shareFullLog(at indexPath: IndexPath) {
+        view.endEditing(true)
+        let url = DiagnosticFileLog.shared.fileURL
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            let alert = UIAlertController(title: "暂无日志", message: "成功连接一次车机后会自动生成日志文件。", preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "好", style: .default))
+            present(alert, animated: true)
+            return
+        }
+        let picker = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        presentShareSheet(picker, at: indexPath)
+    }
+
+    private func presentShareSheet(_ picker: UIActivityViewController, at indexPath: IndexPath) {
+        if let popover = picker.popoverPresentationController {
+            popover.sourceView = tableView.cellForRow(at: indexPath) ?? view
+            popover.sourceRect = popover.sourceView?.bounds ?? .zero
+        }
+        present(picker, animated: true)
+    }
+
     private func selectAuthMode(at indexPath: IndexPath) {
         let picker = UIAlertController(title: "CarPlay 认证方式", message: "远程 MFi 模式兼容 xcertplay Remote MFI HTTP 接口。", preferredStyle: .actionSheet)
         for mode in InstrumentSettings.AuthMode.allCases {
