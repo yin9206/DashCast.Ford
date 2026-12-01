@@ -205,6 +205,7 @@ final class SameDeviceProbe {
             let maskedPassword = configuration.password.isEmpty ? "开放网络" : "已设置(\(configuration.password.utf8.count)字节)"
             onLog?(String(format: "会话请求 #%d: 回连=%@:%d SSID=%@ 信道=%d 密码=%@ 设备=%@",
                           retryCount + 1, configuration.address, configuration.port, configuration.ssid, channel, maskedPassword, configuration.deviceID))
+            RuntimeDiagnostics.shared.noteSessionRequest()
             RuntimeDiagnostics.shared.record(String(format: "[0x4301] #%d 回连=%@:%d 信道=%d SSID字节=%d",
                                                      retryCount + 1, configuration.address, configuration.port, channel, configuration.ssid.utf8.count))
 
@@ -217,7 +218,17 @@ final class SameDeviceProbe {
                           self.retryCount < self.maxSessionRetries else { return }
                     self.retryCount += 1
                     self.onLog?("首次会话请求 6 秒未回连，发起第 \(self.retryCount + 1) 次稀疏重试")
-                    do { try self.requestSession(configuration) }
+                    do {
+                        // 接口可能在启动后才拿到正确地址（例如 Wi-Fi 刚连上），重试前刷新一次。
+                        var updated = configuration
+                        if let refreshed = try? ReceiverConfiguration.resolveCarPlayAddress(preferringSameSubnetAs: configuration.host),
+                           refreshed != configuration.address {
+                            updated.address = refreshed
+                            self.configuration = updated
+                            self.onLog?("回连地址已刷新：\(configuration.address) → \(refreshed)")
+                        }
+                        try self.requestSession(updated)
+                    }
                     catch { self.finish("重试连接失败：\(error)") }
                 }
             }

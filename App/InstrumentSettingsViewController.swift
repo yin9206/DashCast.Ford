@@ -274,6 +274,8 @@ final class InstrumentSettingsViewController: UITableViewController, UITextField
         声音输出: \(session.currentRoute.outputs.map { $0.portType.rawValue }.joined(separator: ","))
         车载Wi-Fi SSID: \(draft.ssid) 信道: \(draft.wifiChannel) 车机IP: \(draft.host)
         文件日志: \(DiagnosticFileLog.shared.fileURL.lastPathComponent)
+        === 结构化统计 ===
+        \(RuntimeDiagnostics.shared.summary())
         === 连接链路事件 ===
         """
         let text = header + "\n" + RecentEvents.shared.connectionSummary()

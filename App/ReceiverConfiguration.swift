@@ -11,6 +11,8 @@ struct ReceiverConfiguration {
     var width = InstrumentVideoProfile.width
     var height = InstrumentVideoProfile.height
     var wifiChannel: UInt8 = 36
+    /// 车机地址，仅用于重试时按同网段重新选择本机回连地址。
+    var host: String? = nil
     var squareCarPlay = false
     // 本机模式只接收视频，音乐仍由 iPhone 输出；不声明虚拟 CarPlay 音频接收能力。
     var audioEnabled = false
@@ -41,15 +43,14 @@ struct ReceiverConfiguration {
     ///
     /// 日志证据：曾出现请求地址是 192.168.15.122（陈旧/个人热点接口），而车机与手机实际在
     /// 192.168.43.x。iOS 只有拿到与当前 Wi-Fi 相符的地址才会回连 7000，选错必然失败。
-    /// 策略：优先与车机同 /24 网段的地址，其次 en0（WiFi），个人热点 bridge 放最后。
+    /// 策略：优先与车机同网段的地址（按接口真实掩码，不再假定 /24），其次 en0（WiFi）。
     static func resolveCarPlayAddress(preferringSameSubnetAs host: String?) throws -> String {
         let candidates = localIPv4Addresses()
         guard !candidates.isEmpty else { throw ConfigurationError("请先让手机接入 Wi-Fi，再开启 CarPlay。") }
         let list = candidates.joined(separator: ",")
         RuntimeDiagnostics.shared.record("本机 IPv4 候选=[\(list)] 车机=\(host ?? "未配置")")
-        if let host, let prefix = ipv4NetworkPrefix(host),
-           let match = candidates.first(where: { ipv4NetworkPrefix($0) == prefix }) {
-            RuntimeDiagnostics.shared.record("回连地址选择与车机同网段：\(match)（/24=\(prefix)）")
+        if let host, let match = candidates.first(where: { sameIPv4Subnet($0, host) }) {
+            RuntimeDiagnostics.shared.record("回连地址选择与车机同网段：\(match)（按接口真实掩码判断）")
             return match
         }
         let chosen = candidates[0]  // localIPv4Addresses 已将 en0 置于首位
@@ -57,10 +58,34 @@ struct ReceiverConfiguration {
         return chosen
     }
 
-    private static func ipv4NetworkPrefix(_ address: String) -> String? {
-        let octets = address.split(separator: ".").compactMap { UInt8($0) }
-        guard octets.count == 4 else { return nil }
-        return octets.prefix(3).map(String.init).joined(separator: ".")
+    private static func ipv4Value(_ address: String) -> UInt32? {
+        var parsed = in_addr()
+        guard inet_pton(AF_INET, address, &parsed) == 1 else { return nil }
+        return UInt32(bigEndian: parsed.s_addr)
+    }
+
+    /// MyCarplay 1.9 引入 Network.framework 的接口枚举；这里从 ifaddrs 读取同一份真实 netmask，
+    /// 避免把 /16、/22 等热点网段误判成不同网段（原先固定 /24 前缀）。
+    static func sameIPv4Subnet(_ lhs: String, _ rhs: String) -> Bool {
+        guard let left = ipv4Value(lhs), let right = ipv4Value(rhs) else { return false }
+        var mask: UInt32 = 0xFFFFFF00
+        var first: UnsafeMutablePointer<ifaddrs>?
+        if getifaddrs(&first) == 0 {
+            defer { freeifaddrs(first) }
+            var current = first
+            while let entry = current {
+                defer { current = entry.pointee.ifa_next }
+                guard let address = entry.pointee.ifa_addr, address.pointee.sa_family == UInt8(AF_INET),
+                      let netmask = entry.pointee.ifa_netmask, netmask.pointee.sa_family == UInt8(AF_INET) else { continue }
+                // sockaddr 的 sa_data 前两字节不是地址本身，必须按 sockaddr_in 读取 sin_addr。
+                let sin = UnsafeRawPointer(address).assumingMemoryBound(to: sockaddr_in.self).pointee
+                guard UInt32(bigEndian: sin.sin_addr.s_addr) == left else { continue }
+                let net = UnsafeRawPointer(netmask).assumingMemoryBound(to: sockaddr_in.self).pointee
+                mask = UInt32(bigEndian: net.sin_addr.s_addr)
+                break
+            }
+        }
+        return left & mask == right & mask
     }
 
     /// Personal Hotspot exposes an active bridge interface; never infer it from

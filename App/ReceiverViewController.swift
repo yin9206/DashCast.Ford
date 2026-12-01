@@ -136,6 +136,7 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
             self.keyframeRequestAttempts = 0
             self.stallRecoveryAttempts = 0
             self.sameDevice.didConnectControl()
+            RuntimeDiagnostics.shared.noteControlConnected()
             RuntimeDiagnostics.shared.record("CarPlay 控制连接已建立 uptime=\(self.controlConnectedAt)")
         }
         backgroundExperiment.onLog = { RuntimeDiagnostics.shared.record("[后台实验] " + $0) }
@@ -154,6 +155,7 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
                 if !self.firstFrameReported {
                     self.firstFrameReported = true
                     let elapsed = self.controlConnectedAt > 0 ? ProcessInfo.processInfo.systemUptime - self.controlConnectedAt : -1
+                    RuntimeDiagnostics.shared.noteFirstFrame(delay: elapsed)
                     RuntimeDiagnostics.shared.record(String(format: "CarPlay 首帧到达，控制连接后耗时=%.2fs 访问单元=%d字节", elapsed, bytes.count))
                     self.log(String(format: "CarPlay 画面已出现（控制连接后 %.1f 秒）", elapsed))
                 }
@@ -414,12 +416,19 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
         var config = ReceiverConfiguration(address: address, ssid: network.ssid, password: network.password, wifiChannel: network.channel,
             audioEnabled: false, deviceID: ReceiverConfiguration.persistentDeviceID())
         config.port = value.carPlayPort
+        config.host = value.host
         config.rightHandDrive = value.rightHandDrive
         config.squareCarPlay = value.squareCarPlay
         let targetSize = value.resolvedDimensions
         config.width = targetSize.width
         config.height = targetSize.height
         try config.validate()
+        RuntimeDiagnostics.shared.noteSessionStart()
+        let cooldown = RuntimeDiagnostics.shared.remainingCooldown()
+        if cooldown > 0 {
+            // 只记录提示：iOS 侧会话冷却期间用户仍可主动重试，不阻断操作。
+            RuntimeDiagnostics.shared.record("距上次会话失败冷却窗口还剩 \(String(format: "%.0fs", cooldown))，按用户要求继续启动")
+        }
         logAudioRoute("CarPlay 启动")
         log("CarPlay 与仪表共用设置中的网络配置，信道=\(network.channel)；手机需连接该 Wi-Fi，不自动读取或覆盖当前 SSID。")
         log("CarPlay 配置的控制端口：\(config.port)；实际监听端口以监听就绪日志为准。")
@@ -682,7 +691,11 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
         present(alert, animated: true)
     }
     private func log(_ message: String) {
-        DiagnosticFileLog.shared.append("[应用] " + message)
+        let line = "[应用] " + message
+        DiagnosticFileLog.shared.append(line)
+        // 关键链路事件（iAP2 握手 / 会话请求 / stage / finish）都走这里，
+        // 必须同步进 RecentEvents，否则「设置 → 日志与诊断」导出的摘要会缺失握手全过程。
+        RecentEvents.shared.append(line)
         NSLog("[TDSCarKit] %@", message)
     }
     private func showMessage(_ message: String) {
@@ -774,6 +787,7 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
         } else {
             category = "其他"
         }
+        RuntimeDiagnostics.shared.noteSessionFailure(category: category)
         RuntimeDiagnostics.shared.record("会话失败分类=\(category) 原因=\(reason)")
         carPlayStageMessage = "CarPlay 会话已断开：\(reason)"
         stopCarPlay(reason: reason)
@@ -793,12 +807,14 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
         if carPlayControlConnected && !firstFrameReported && controlConnectedAt > 0, now - controlConnectedAt > 6,
            keyframeRequestAttempts < 3 {
             keyframeRequestAttempts += 1
+            RuntimeDiagnostics.shared.noteKeyframeRequest()
             RuntimeDiagnostics.shared.record("控制连接后无首帧，主动请求关键帧（第 \(keyframeRequestAttempts)/3 次），等待 iOS 推流")
             receiver.requestKeyframe()
         }
         // 曾有画面后停滞：重建解码器并重新同步，避免永久黑屏。独立计数，上限 3 次。
         if firstFrameReported && age > 0 && age > 20 && stallRecoveryAttempts < 3 {
             stallRecoveryAttempts += 1
+            RuntimeDiagnostics.shared.noteStallRecovery(age: age)
             RuntimeDiagnostics.shared.record("视频停滞 \(String(format: "%.1fs", age))，重建解码器并请求关键帧（第 \(stallRecoveryAttempts)/3 次）")
             video.reset()
             video.resumeRendering()
@@ -816,7 +832,20 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
         let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue ?? 0
         let suspended = (note.userInfo?[AVAudioSessionInterruptionWasSuspendedKey] as? NSNumber)?.boolValue ?? false
         let observed = ProcessInfo.processInfo.systemUptime
-        DispatchQueue.main.async { [weak self] in self?.logAudioRoute("系统音频中断 源uptime=\(observed) type=\(type) suspended=\(suspended)") }
+        let began = type == AVAudioSession.InterruptionType.began.rawValue
+        var durationText = ""
+        if began {
+            // 对齐 MyCarplay：记录中断次数与起止时长，便于判断断流是否由系统抢占造成。
+            RuntimeDiagnostics.shared.noteAudioInterruptionBegan()
+        } else if let duration = RuntimeDiagnostics.shared.noteAudioInterruptionEnded() {
+            durationText = String(format: " 持续=%.1fs", duration)
+            // 系统中断后不信任本地“已激活”缓存，后续恢复时重新申请音频会话。
+            PlaybackAudioSession.shared.invalidate()
+        }
+        let phase = began ? "开始" : "结束"
+        DispatchQueue.main.async { [weak self] in
+            self?.logAudioRoute("系统音频中断\(phase) 源uptime=\(observed) type=\(type) suspended=\(suspended)\(durationText)")
+        }
     }
     private func logAudioRoute(_ event: String) {
         let session = AVAudioSession.sharedInstance()
