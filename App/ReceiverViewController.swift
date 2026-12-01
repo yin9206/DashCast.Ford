@@ -671,7 +671,7 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
         discoveredEndpoints = []; discoveringInstrument = false; discoveryFinished = false; tryingDiscoveredEndpoint = false
     }
     @objc private func moreApplications() {
-        let guide = ConnectionGuideViewController(logName: DiagnosticFileLog.shared.fileURL.lastPathComponent)
+        let guide = ConnectionGuideViewController()
         guide.onOpenSettings = { [weak self] in
             DispatchQueue.main.async { self?.presentForm(.settings) }
         }

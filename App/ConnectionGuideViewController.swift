@@ -7,14 +7,12 @@ final class ConnectionGuideViewController: UIViewController, UIGestureRecognizer
 
     var onOpenSettings: (() -> Void)?
 
-    private let logName: String
     private let dim = UIView()
     private let card = UIView()
     private let grabber = UIView()
     private let textView = UITextView()
 
-    init(logName: String) {
-        self.logName = logName
+    init() {
         super.init(nibName: nil, bundle: nil)
         modalPresentationStyle = .overFullScreen
         modalTransitionStyle = .crossDissolve
@@ -182,61 +180,92 @@ final class ConnectionGuideViewController: UIViewController, UIGestureRecognizer
 
     private func buildAttributedText() -> NSAttributedString {
         let result = NSMutableAttributedString()
-        append("① 连接车机（无线亿连）", style: .heading, to: result)
-        appendStep(1, "车机以分屏/半屏打开「无线亿连」", to: result)
-        appendStep(2, "iPhone 连上车机 Wi-Fi，并允许「本地网络」", to: result)
-        appendStep(3, "扫码，或在「设置」填 Wi-Fi 名称和密码（IP 可留空自动发现）", to: result)
-        appendStep(4, "点「连接车机」，成功时车机显示占位图", to: result)
 
-        append("② 开启 CarPlay（已内置 MFi 证书，通常无需设置）", style: .heading, to: result)
-        appendBullet("内置证书自动加载；如需换证，把 certificate.p7b、leaf.cer、private.x963 放入「文件 App → 我的 iPhone → ford carplay → Identity」覆盖", to: result)
-        appendBullet("远程 MFi（xcertplay API，支持 MFI v2/v3 与 BAA）：在「设置 → CarPlay 认证（MFi）」切到「远程 MFi 服务」，填服务地址和可选 Bearer Token，点「测试远程认证连接」通过后开启", to: result)
+        appendHeading("连接车机", symbol: "wifi", color: .systemBlue, to: result)
+        appendStep(1, "车机以分屏 / 半屏打开「无线亿连」", color: .systemBlue, to: result)
+        appendStep(2, "手机连上同一 Wi-Fi，并允许「本地网络」", color: .systemBlue, to: result)
+        appendStep(3, "回到 App 点「连接车机」，成功时车机显示占位图", color: .systemBlue, to: result)
 
-        append("③ 画质与声音（蒙迪欧 27 英寸屏）", style: .heading, to: result)
-        appendBullet("分辨率默认「自动匹配车机」；若车机全屏展开，可在「设置 → CarPlay 分辨率」选「2016 × 756（蒙迪欧半屏）」", to: result)
-        appendBullet("帧率在「设置 → CarPlay 帧率」选上限，默认跟随车机", to: result)
-        appendBullet("声音请保持手机蓝牙连接车机", to: result)
+        appendHeading("开启 CarPlay", symbol: "play.rectangle.fill", color: .systemGreen, to: result)
+        appendStep(1, "证书已内置，无需额外设置", color: .systemGreen, to: result)
+        appendStep(2, "手机蓝牙连接车机，声音经蓝牙输出", color: .systemGreen, to: result)
 
-        append("④ 连接失败怎么办", style: .heading, to: result)
-        appendBullet("日志有「会话请求 #1」但无「收到控制连接」= iOS 会话停滞（非密码错）：彻底关闭 App → 锁屏 1–2 分钟 → 开关 Wi-Fi → 重开", to: result)
-        appendBullet("出现「回连地址选择首选接口」= 未找到同网段地址：检查手机是否已加入车机 Wi-Fi", to: result)
+        appendHeading("更多设置", symbol: "slider.horizontal.3", color: .systemIndigo, to: result)
+        appendStep(1, "分辨率、帧率、MFi 认证：均在「设置」", color: .systemIndigo, to: result)
+        appendStep(2, "日志导出：「设置 → 日志与诊断」", color: .systemIndigo, to: result)
 
-        append("日志与诊断：「设置 → 日志与诊断」可导出摘要或完整日志；完整日志也在「文件 App → 我的 iPhone → ford carplay → Logs → \(logName)」", style: .note, to: result)
+        appendHint("连不上？", "多半是 iOS 会话停滞：彻底关闭 App，锁屏 1–2 分钟，开关 Wi-Fi 后重试。", to: result)
         return result
     }
 
-    private enum TextKind { case heading, body, note }
-
-    private func append(_ text: String, style: TextKind, to result: NSMutableAttributedString) {
-        let p = paragraph(headIndent: 0, spacingBefore: style == .heading ? 12 : 0)
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: font(style == .heading ? 15 : (style == .note ? 12 : 14),
-                        weight: style == .heading ? .semibold : .regular,
-                        style: style == .heading ? .headline : (style == .note ? .footnote : .body)),
-            .foregroundColor: style == .note ? UIColor.secondaryLabel : UIColor.label,
-            .paragraphStyle: p
-        ]
-        result.append(NSAttributedString(string: text + "\n", attributes: attributes))
+    /// 分组标题：彩色圆角徽标 + 标题文字，用颜色区分三个步骤。
+    private func appendHeading(_ text: String, symbol: String, color: UIColor, to result: NSMutableAttributedString) {
+        let p = paragraph(headIndent: 0, spacingBefore: 18)
+        let line = NSMutableAttributedString()
+        line.append(badge(symbol, color: color))
+        line.append(NSAttributedString(string: "  " + text + "\n", attributes: [
+            .font: font(15, weight: .semibold, style: .headline),
+            .foregroundColor: UIColor.label,
+            .kern: 0.3
+        ]))
+        line.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: line.length))
+        result.append(line)
     }
 
-    private func appendStep(_ number: Int, _ text: String, to result: NSMutableAttributedString) {
-        let p = paragraph(headIndent: 24, spacingBefore: 0)
-        let attributes: [NSAttributedString.Key: Any] = [
+    private func appendStep(_ number: Int, _ text: String, color: UIColor, to result: NSMutableAttributedString) {
+        let p = paragraph(headIndent: 26, spacingBefore: 6)
+        let base: [NSAttributedString.Key: Any] = [
             .font: font(14, weight: .regular, style: .body),
-            .foregroundColor: UIColor.label,
-            .paragraphStyle: p
+            .foregroundColor: UIColor.label
         ]
-        result.append(NSAttributedString(string: "\(number))\t\(text)\n", attributes: attributes))
+        var numberAttrs = base
+        numberAttrs[.font] = font(15, weight: .bold, style: .body)
+        numberAttrs[.foregroundColor] = color
+        let line = NSMutableAttributedString()
+        line.append(NSAttributedString(string: "\(number)\t", attributes: numberAttrs))
+        line.append(NSAttributedString(string: text + "\n", attributes: base))
+        line.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: line.length))
+        result.append(line)
     }
 
-    private func appendBullet(_ text: String, to result: NSMutableAttributedString) {
-        let p = paragraph(headIndent: 24, spacingBefore: 0)
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: font(14, weight: .regular, style: .body),
-            .foregroundColor: UIColor.label,
-            .paragraphStyle: p
+    /// 排障提示：橙色警示徽标 + 橙色短标题 + 灰色说明，与主流程区分。
+    private func appendHint(_ title: String, _ detail: String, to result: NSMutableAttributedString) {
+        let p = paragraph(headIndent: 0, spacingBefore: 16)
+        let strong: [NSAttributedString.Key: Any] = [
+            .font: font(12, weight: .semibold, style: .footnote),
+            .foregroundColor: UIColor.systemOrange
         ]
-        result.append(NSAttributedString(string: "•\t\(text)\n", attributes: attributes))
+        let normal: [NSAttributedString.Key: Any] = [
+            .font: font(12, weight: .regular, style: .footnote),
+            .foregroundColor: UIColor.secondaryLabel
+        ]
+        let line = NSMutableAttributedString()
+        line.append(badge("exclamationmark.triangle.fill", color: .systemOrange, side: 18))
+        line.append(NSAttributedString(string: "  " + title, attributes: strong))
+        line.append(NSAttributedString(string: detail + "\n", attributes: normal))
+        line.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: line.length))
+        result.append(line)
+    }
+
+    /// 生成彩色圆角徽标（彩色底 + 白色符号），风格接近系统「设置」的图标，
+    /// 随 Dynamic Type 缩放；深色模式下仍为白符号，对比度稳定。
+    private func badge(_ symbol: String, color: UIColor, side: CGFloat = 22) -> NSAttributedString {
+        let scaled = UIFontMetrics(forTextStyle: .headline).scaledValue(for: side)
+        let image = UIGraphicsImageRenderer(size: CGSize(width: scaled, height: scaled)).image { _ in
+            let rect = CGRect(x: 0, y: 0, width: scaled, height: scaled)
+            color.setFill()
+            UIBezierPath(roundedRect: rect, cornerRadius: scaled * 0.3).fill()
+            let config = UIImage.SymbolConfiguration(pointSize: scaled * 0.56, weight: .semibold)
+            if let glyph = UIImage(systemName: symbol, withConfiguration: config)?
+                .withTintColor(.white, renderingMode: .alwaysOriginal) {
+                let size = glyph.size
+                glyph.draw(at: CGPoint(x: (scaled - size.width) / 2, y: (scaled - size.height) / 2))
+            }
+        }
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        attachment.bounds = CGRect(x: 0, y: -(scaled * 0.18), width: scaled, height: scaled)
+        return NSAttributedString(attachment: attachment)
     }
 
     private func paragraph(headIndent: CGFloat, spacingBefore: CGFloat) -> NSMutableParagraphStyle {
@@ -246,6 +275,7 @@ final class ConnectionGuideViewController: UIViewController, UIGestureRecognizer
         p.firstLineHeadIndent = 0
         p.tabStops = [NSTextTab(textAlignment: .left, location: headIndent, options: [:])]
         p.paragraphSpacingBefore = spacingBefore
+        p.lineSpacing = 4
         p.lineBreakMode = .byWordWrapping
         return p
     }
