@@ -49,9 +49,10 @@ final class RuntimeDiagnostics {
     }
     func noteFirstFrame(delay: TimeInterval) {
         metricsLock.lock(); defer { metricsLock.unlock() }
+        guard delay >= 0 else { return }  // 控制连接时间戳缺失时不算有效首帧，避免污染平均值
         metrics.firstFrames += 1
         metrics.lastFirstFrameDelay = delay
-        if delay >= 0 { metrics.totalFirstFrameDelay += delay }
+        metrics.totalFirstFrameDelay += delay
     }
     func noteKeyframeRequest() {
         metricsLock.lock(); defer { metricsLock.unlock() }

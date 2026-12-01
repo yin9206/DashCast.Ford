@@ -10,6 +10,9 @@ struct ReceiverConfiguration {
     var port: UInt16 = 7000
     var width = InstrumentVideoProfile.width
     var height = InstrumentVideoProfile.height
+    /// 向 iOS 上报的 CarPlay 显示帧率能力上限（恒为正数；自动档上报默认 30）。
+    /// 亿连转码侧的「自动跟随车机」由 EasyConnSender.start(maximumFPS: 0) 单独表达，与此字段无关。
+    var maximumFPS = InstrumentVideoProfile.maximumFPS
     var wifiChannel: UInt8 = 36
     /// 车机地址，仅用于重试时按同网段重新选择本机回连地址。
     var host: String? = nil

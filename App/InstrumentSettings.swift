@@ -36,6 +36,20 @@ struct InstrumentSettings: Equatable {
             }
         }
     }
+    enum FrameRate: String, CaseIterable {
+        case auto = "auto"
+        case f30 = "30"
+        case f60 = "60"
+
+        /// 手动档位的 fps 值；auto 返回 nil 表示跟随车机。
+        var fps: Int? { self == .auto ? nil : Int(rawValue) }
+        var title: String {
+            switch self {
+            case .auto: return "自动（默认 \(InstrumentVideoProfile.maximumFPS) fps，省电稳定）"
+            default: return "\(rawValue) fps"
+            }
+        }
+    }
     enum AuthMode: String, CaseIterable {
         case localFiles = "local"
         case remoteMFi = "remote"
@@ -70,6 +84,7 @@ struct InstrumentSettings: Equatable {
     var resolution: Resolution = .autoMatch
     var negotiatedWidth: Int = 0
     var negotiatedHeight: Int = 0
+    var frameRate: FrameRate = .auto
     var forwardHeadUnitTouch: Bool = true
     var authMode: AuthMode = .localFiles
     var remoteMFiURL: String = ""
@@ -95,6 +110,10 @@ struct InstrumentSettings: Equatable {
             return "自动（2016 × 756）"
         }
         return "\(resolution.dimensions.width) × \(resolution.dimensions.height)"
+    }
+    var frameRateSummary: String {
+        if frameRate == .auto { return "自动（默认 \(InstrumentVideoProfile.maximumFPS) fps）" }
+        return "\(frameRate.fps ?? InstrumentVideoProfile.maximumFPS) fps"
     }
 
     static func load() throws -> InstrumentSettings {
@@ -128,6 +147,7 @@ struct InstrumentSettings: Equatable {
             resolution: Resolution(rawValue: defaults.string(forKey: "carPlayResolution") ?? "") ?? .autoMatch,
             negotiatedWidth: validNegotiated ? (negotiatedW & ~1) : 0,
             negotiatedHeight: validNegotiated ? (negotiatedH & ~1) : 0,
+            frameRate: FrameRate(rawValue: defaults.string(forKey: "carPlayFrameRate") ?? "") ?? .auto,
             forwardHeadUnitTouch: defaults.object(forKey: "forwardHeadUnitTouch") as? Bool ?? true,
             authMode: AuthMode(rawValue: defaults.string(forKey: "carPlayAuthMode") ?? "") ?? .localFiles,
             remoteMFiURL: defaults.string(forKey: "remoteMFiServerURL") ?? "",
@@ -201,6 +221,7 @@ struct InstrumentSettings: Equatable {
         defaults.set(value.instrumentName, forKey: "instrumentName")
         defaults.set(value.rightHandDrive, forKey: "rightHandDrive")
         defaults.set(value.resolution.rawValue, forKey: "carPlayResolution")
+        defaults.set(value.frameRate.rawValue, forKey: "carPlayFrameRate")
         defaults.set(value.forwardHeadUnitTouch, forKey: "forwardHeadUnitTouch")
         defaults.set(value.authMode.rawValue, forKey: "carPlayAuthMode")
         defaults.set(value.remoteMFiURL, forKey: "remoteMFiServerURL")

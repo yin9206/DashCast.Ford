@@ -79,6 +79,11 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
         log("控制台就绪：本机 CarPlay 和仪表 H.264 视频。")
         log("完整日志：文件 App → 我的 iPhone → ford carplay → Logs → \(DiagnosticFileLog.shared.fileURL.lastPathComponent)")
     }
+    deinit {
+        // DispatchSourceTimer 必须显式 cancel，否则 source 持有导致定时器无法释放。
+        healthTimer?.cancel()
+        healthTimer = nil
+    }
     /// 支持本地 Identity 目录与 xcertplay Remote MFI 服务两种认证方式。
     private func loadIdentityIfNeeded(force: Bool = false) {
         if force { identity = nil; identityError = nil }
@@ -422,6 +427,7 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
         let targetSize = value.resolvedDimensions
         config.width = targetSize.width
         config.height = targetSize.height
+        config.maximumFPS = value.frameRate.fps ?? InstrumentVideoProfile.maximumFPS
         try config.validate()
         RuntimeDiagnostics.shared.noteSessionStart()
         let cooldown = RuntimeDiagnostics.shared.remainingCooldown()
@@ -433,6 +439,7 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
         log("CarPlay 与仪表共用设置中的网络配置，信道=\(network.channel)；手机需连接该 Wi-Fi，不自动读取或覆盖当前 SSID。")
         log("CarPlay 配置的控制端口：\(config.port)；实际监听端口以监听就绪日志为准。")
         log("请求 CarPlay 分辨率：\(value.resolutionSummary)（\(targetSize.width)×\(targetSize.height)）；实际视频尺寸以收到的码流为准。")
+        log("帧率档位：\(value.frameRateSummary)。")
         running = true; carPlayControlConnected = false; musicPlayback = nil
         carPlayStageMessage = "正在启动本机 CarPlay 监听（端口 \(config.port)）…"
         easyConn.resetVideo()
@@ -473,13 +480,13 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
             instrumentState = .connecting; refreshButtons()
             let request = instrumentRequest
             let targetSize = value.resolvedDimensions
-            if running { easyConn.start(host: value.host, invitationPort: invitationPort, sourceWidth: targetSize.width, sourceHeight: targetSize.height); return }
+            if running { easyConn.start(host: value.host, invitationPort: invitationPort, sourceWidth: targetSize.width, sourceHeight: targetSize.height, maximumFPS: value.frameRate.fps ?? 0); return }
             preparePlaceholder { [weak self] result in
                 guard let self, self.instrumentRequest == request else { return }
                 switch result {
                 case .success(let frame):
                     if !self.running { self.easyConn.enqueuePlaceholder(frame) }
-                    self.easyConn.start(host: value.host, invitationPort: invitationPort, sourceWidth: targetSize.width, sourceHeight: targetSize.height)
+                    self.easyConn.start(host: value.host, invitationPort: invitationPort, sourceWidth: targetSize.width, sourceHeight: targetSize.height, maximumFPS: value.frameRate.fps ?? 0)
                 case .failure(let error):
                     self.log("未开启占位画面准备失败：\(error.localizedDescription)")
                     self.instrumentAttemptFailed()
@@ -537,7 +544,7 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
             refreshButtons()
         }
         updateKeepAlive(previous: previous)
-        if running && (authChanged || previous.carPlayPort != value.carPlayPort || previous.resolution != value.resolution || previous.rightHandDrive != value.rightHandDrive || previous.ssid != value.ssid || previous.password != value.password || previous.wifiChannel != value.wifiChannel || previous.squareCarPlay != value.squareCarPlay) {
+        if running && (authChanged || previous.carPlayPort != value.carPlayPort || previous.resolution != value.resolution || previous.frameRate != value.frameRate || previous.rightHandDrive != value.rightHandDrive || previous.ssid != value.ssid || previous.password != value.password || previous.wifiChannel != value.wifiChannel || previous.squareCarPlay != value.squareCarPlay) {
             log("设置已保存，重新开启 CarPlay 后生效")
         }
     }
@@ -674,7 +681,7 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
         · 远程 MFi 服务（xcertplay API）：在「设置 → CarPlay 认证（MFi）」切换到「远程 MFi 服务」，填写服务地址和可选 Bearer Token，点「测试远程认证连接」通过后即可开启（支持 MFI v2/v3 与 BAA）。
 
         3. 蒙迪欧 27 英寸屏建议：
-        默认「自动匹配车机」会按车机协商尺寸渲染；若车机全屏展开，可在「设置 → CarPlay 分辨率」选「2016 × 756（蒙迪欧半屏）」。声音请保持手机蓝牙连接车机。
+        默认「自动匹配车机」会按车机协商尺寸渲染；若车机全屏展开，可在「设置 → CarPlay 分辨率」选「2016 × 756（蒙迪欧半屏）」。帧率可在「设置 → CarPlay 帧率」选择上限，默认跟随车机。声音请保持手机蓝牙连接车机。
 
         4. 日志与诊断（已移至「设置 → 日志与诊断」）：
         可一键导出诊断摘要或完整日志；完整日志也可在「文件 App → 我的 iPhone → ford carplay → Logs → \(logName)」查看。
@@ -818,6 +825,9 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
             RuntimeDiagnostics.shared.record("视频停滞 \(String(format: "%.1fs", age))，重建解码器并请求关键帧（第 \(stallRecoveryAttempts)/3 次）")
             video.reset()
             video.resumeRendering()
+            // 重置计时基准：关键帧回传需要时间，避免下一个 15s tick 把同一次停滞反复计数、
+            // 导致解码器在 45 秒内被连续重建 3 次而耗尽本会话恢复额度。
+            lastVideoTime = now
             receiver.requestKeyframe()
         }
     }
@@ -836,7 +846,8 @@ final class ReceiverViewController: UIViewController, DashCastAutomationTarget {
         var durationText = ""
         if began {
             // 对齐 MyCarplay：记录中断次数与起止时长，便于判断断流是否由系统抢占造成。
-            RuntimeDiagnostics.shared.noteAudioInterruptionBegan()
+            // suspended=true 表示 App 自身被挂起（如锁屏/切后台），非系统抢占，不计入中断次数。
+            if !suspended { RuntimeDiagnostics.shared.noteAudioInterruptionBegan() }
         } else if let duration = RuntimeDiagnostics.shared.noteAudioInterruptionEnded() {
             durationText = String(format: " 持续=%.1fs", duration)
             // 系统中断后不信任本地“已激活”缓存，后续恢复时重新申请音频会话。

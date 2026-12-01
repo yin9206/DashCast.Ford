@@ -41,6 +41,8 @@ final class EasyConnSender {
     private var configuredDimensions = CMVideoDimensions(width: Int32(InstrumentVideoProfile.width), height: Int32(InstrumentVideoProfile.height))
     private var sourceDimensions = CMVideoDimensions(width: Int32(InstrumentVideoProfile.width), height: Int32(InstrumentVideoProfile.height))
     private var targetProfile = InstrumentVideoProfile.defaultTarget
+    /// 手动帧率上限；0 表示自动（跟随车机请求）。
+    private var preferredFPS = 0
     private let transcoder = InstrumentVideoTranscoder()
     private var inputFormatForLog: CMFormatDescription?
     private var lastPlaceholderInput: CMSampleBuffer?
@@ -67,7 +69,7 @@ final class EasyConnSender {
     var onWeatherRequest: ((@escaping (Result<Data, Error>) -> Void) -> Void)?
     private var weatherPending = false
 
-    func start(host: String, invitationPort: UInt16 = 10930, sourceWidth: Int = InstrumentVideoProfile.width, sourceHeight: Int = InstrumentVideoProfile.height) {
+    func start(host: String, invitationPort: UInt16 = 10930, sourceWidth: Int = InstrumentVideoProfile.width, sourceHeight: Int = InstrumentVideoProfile.height, maximumFPS: Int = 0) {
         queue.async { [weak self] in
             guard let self else { return }
             self.stopOnQueue()
@@ -76,7 +78,11 @@ final class EasyConnSender {
                 guard (16...4096).contains(sourceWidth), (16...4096).contains(sourceHeight) else {
                     throw EasyConnWire.Failure.invalid("配置的视频尺寸不受支持：\(sourceWidth)×\(sourceHeight)")
                 }
-                let initialTarget = InstrumentVideoProfile.Target(width: sourceWidth, height: sourceHeight)
+                // maximumFPS=0 表示自动：跟随车机请求，默认 InstrumentVideoProfile.maximumFPS。
+                let clampedFPS = maximumFPS > 0 ? max(15, min(60, maximumFPS)) : 0
+                self.preferredFPS = clampedFPS
+                let initialTarget = InstrumentVideoProfile.Target(width: sourceWidth, height: sourceHeight,
+                                                                  maximumFPS: clampedFPS > 0 ? clampedFPS : InstrumentVideoProfile.maximumFPS)
                 self.targetProfile = initialTarget
                 self.transcoder.configure(initialTarget)
                 self.configuredDimensions = CMVideoDimensions(width: Int32(initialTarget.width), height: Int32(initialTarget.height))
@@ -382,7 +388,13 @@ final class EasyConnSender {
                 if channel.phase == 0 { log("仪表未查询版本，直接发送视频配置；按直接配置流程继续协商。") }
                 log("视频配置字段：" + EasyConnWire.captureDiagnostic(packet.body))
                 let config = try EasyConnWire.Capture(packet.body)
-                let negotiatedFPS = config.framesPerSecond > 0 ? config.framesPerSecond : InstrumentVideoProfile.maximumFPS
+                // 帧率协商：手动档位作为上限（车机请求更高取较小值），自动档跟随车机请求。
+                let negotiatedFPS: Int
+                if preferredFPS > 0 {
+                    negotiatedFPS = config.framesPerSecond > 0 ? min(config.framesPerSecond, preferredFPS) : preferredFPS
+                } else {
+                    negotiatedFPS = config.framesPerSecond > 0 ? config.framesPerSecond : InstrumentVideoProfile.maximumFPS
+                }
                 let negotiatedBitrate = config.bitrate > 0 ? config.bitrate : nil
                 let negotiated = InstrumentVideoProfile.Target(width: config.width, height: config.height,
                                                                maximumFPS: negotiatedFPS, bitrate: negotiatedBitrate)

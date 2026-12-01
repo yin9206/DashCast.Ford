@@ -120,7 +120,7 @@ final class InstrumentSettingsViewController: UITableViewController, UITextField
         case .network: return 3
         case .instrument: return 1
         case .automatic: return 3
-        case .carPlay: return 7
+        case .carPlay: return 8
         case .authentication: return draft.authMode == .remoteMFi ? 4 : 2
         case .background: return 3
         case .weather: return 2
@@ -141,7 +141,7 @@ final class InstrumentSettingsViewController: UITableViewController, UITextField
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let section = Section(rawValue: indexPath.section)
         let detail = purpose == .settings && (
-            (section == .carPlay && [0,1,3].contains(indexPath.row))
+            (section == .carPlay && [0,1,3,4].contains(indexPath.row))
             || (section == .authentication && (indexPath.row == 0 || (draft.authMode == .localFiles && indexPath.row == 1)))
             || section == .weather || section == .diagnostics || section == .about
         )
@@ -177,8 +177,12 @@ final class InstrumentSettingsViewController: UITableViewController, UITextField
                 cell.textLabel?.text = "CarPlay 分辨率"; cell.detailTextLabel?.text = draft.resolutionSummary
                 cell.detailTextLabel?.adjustsFontSizeToFitWidth = true
                 cell.accessoryType = .disclosureIndicator; cell.selectionStyle = .default
-            case 4: cell.textLabel?.text = "车机触控回传"; cell.accessoryView = headUnitTouch
-            case 5: cell.textLabel?.text = "方角画面"; cell.accessoryView = squareCarPlay
+            case 4:
+                cell.textLabel?.text = "CarPlay 帧率"; cell.detailTextLabel?.text = draft.frameRateSummary
+                cell.detailTextLabel?.adjustsFontSizeToFitWidth = true
+                cell.accessoryType = .disclosureIndicator; cell.selectionStyle = .default
+            case 5: cell.textLabel?.text = "车机触控回传"; cell.accessoryView = headUnitTouch
+            case 6: cell.textLabel?.text = "方角画面"; cell.accessoryView = squareCarPlay
             default: cell.textLabel?.text = "CarPlay 控制端口"; cell.accessoryView = carPlayPort
             }
         } else if section == .authentication {
@@ -249,6 +253,8 @@ final class InstrumentSettingsViewController: UITableViewController, UITextField
         if purpose == .connect { if indexPath.section == 2 { save() }; return }
         if indexPath.section == Section.carPlay.rawValue && indexPath.row == 3 {
             selectResolution(at: indexPath)
+        } else if indexPath.section == Section.carPlay.rawValue && indexPath.row == 4 {
+            selectFrameRate(at: indexPath)
         } else if indexPath.section == Section.authentication.rawValue {
             if indexPath.row == 0 { selectAuthMode(at: indexPath) }
             else if draft.authMode == .remoteMFi && indexPath.row == 3 { testRemoteMFiConnection() }
@@ -363,6 +369,23 @@ final class InstrumentSettingsViewController: UITableViewController, UITextField
             picker.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
                 guard let self else { return }
                 self.draft.resolution = resolution
+                self.tableView.reloadRows(at: [indexPath], with: .none)
+            })
+        }
+        picker.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if let popover = picker.popoverPresentationController {
+            popover.sourceView = tableView.cellForRow(at: indexPath) ?? view
+            popover.sourceRect = popover.sourceView?.bounds ?? .zero
+        }
+        present(picker, animated: true)
+    }
+    private func selectFrameRate(at indexPath: IndexPath) {
+        let picker = UIAlertController(title: "CarPlay 帧率", message: "保存后重新开启 CarPlay 生效。30 fps 省电稳定（默认）；60 fps 更流畅但耗电发热更高，按需选择。", preferredStyle: .actionSheet)
+        for rate in InstrumentSettings.FrameRate.allCases {
+            let title = rate.title + (rate == draft.frameRate ? " ✓" : "")
+            picker.addAction(UIAlertAction(title: title, style: .default) { [weak self] _ in
+                guard let self else { return }
+                self.draft.frameRate = rate
                 self.tableView.reloadRows(at: [indexPath], with: .none)
             })
         }

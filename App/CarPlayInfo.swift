@@ -12,7 +12,7 @@ enum CarPlayInfo {
         // 小尺寸仪表保持 180mm 物理宽度（1x）；大尺寸宽屏按 ~155 PPI 换算物理宽高，获得舒适的 2x Retina 比例。
         let widthPhysical = max(180, min(420, Int((Double(config.width) / 155.0 * 25.4).rounded())))
         let heightPhysical = max(60, Int((Double(widthPhysical) * Double(config.height) / Double(config.width)).rounded()))
-        var display: [String: Any] = ["uuid": displayID, "type": 110, "maxFPS": InstrumentVideoProfile.maximumFPS,
+        var display: [String: Any] = ["uuid": displayID, "type": 110, "maxFPS": config.maximumFPS,
             "widthPixels": config.width, "heightPixels": config.height, "widthPhysical": widthPhysical,
             "heightPhysical": heightPhysical,
             "features": 10, "primaryInputDevice": 1, "viewAreas": [view], "initialViewArea": 0]
