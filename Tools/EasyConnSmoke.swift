@@ -270,6 +270,29 @@ enum EasyConnSmoke {
         // 绝对上限外仍拒绝，防止错误格式污染映射。
         let absurdBody = EasyConnWire.little(0) + EasyConnWire.little(UInt32(EasyConnWire.maxTouchCoordinate)) + EasyConnWire.little(378) + EasyConnWire.little(0) + EasyConnWire.little(0, count: 2)
         precondition(EasyConnWire.screenTouchEvent(from: .init(command: 0x0020, body: absurdBody)) == nil)
+
+        // 帧投递诊断：实际发帧率 / 空取帧次数 / 平均响应耗时
+        let delivery = FrameDeliveryDiagnostics(window: 10)
+        precondition(delivery.framesPerSecond(now: 100) == 0)
+        delivery.notePull(empty: false)
+        delivery.noteDelivered(requestAt: 100, deliveredAt: 100.02, empty: false)
+        delivery.notePull(empty: true)
+        delivery.noteDelivered(requestAt: 100.5, deliveredAt: 100.8, empty: true)
+        delivery.notePull(empty: false)
+        delivery.noteDelivered(requestAt: 101, deliveredAt: 101.04, empty: false)
+        precondition(delivery.totalPullCount == 3 && delivery.emptyPullCount == 1)
+        // 只有两次非空帧计入发帧率：跨度 101.04-100.02=1.02s → (2-1)/1.02≈0.98fps
+        precondition(abs(delivery.framesPerSecond(now: 101.04) - (1.0 / 1.02)) < 0.01)
+        // 平均响应 = (0.02 + 0.30 + 0.04)/3 = 0.12s
+        precondition(abs(delivery.averageResponseTime - 0.12) < 0.001)
+        let deliverySummary = delivery.summary(now: 101.04)
+        precondition(deliverySummary.contains("实际发帧率") && deliverySummary.contains("空取=1") && deliverySummary.contains("平均响应=120 ms"))
+        // 滑动窗口裁剪：窗口 2 秒时，100.02 的帧在 now=103 时被移出，仅剩 101.04 一帧 → 0fps
+        let shortWindow = FrameDeliveryDiagnostics(window: 2)
+        shortWindow.noteDelivered(requestAt: 100, deliveredAt: 100.02, empty: false)
+        shortWindow.noteDelivered(requestAt: 101, deliveredAt: 101.04, empty: false)
+        precondition(shortWindow.framesPerSecond(now: 103) == 0)
+
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tds-log-smoke-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let fileLog = DiagnosticFileLog(directory: folder)

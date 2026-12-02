@@ -106,6 +106,7 @@ final class RuntimeDiagnostics {
         return """
         会话统计 启动=\(m.sessionsStarted) 0x4301请求=\(m.sessionRequests) 控制连接=\(m.controlConnections) 首帧=\(m.firstFrames) 平均首帧=\(Self.duration(average)) 上次首帧=\(Self.duration(m.lastFirstFrameDelay))
         恢复统计 关键帧请求=\(m.keyframeRequests) 停滞恢复=\(m.stallRecoveries) 最长停滞=\(Self.duration(m.longestStall))
+        \(FrameDeliveryDiagnostics.shared.summary())
         音频中断 次数=\(m.interruptionCount) 最长=\(Self.duration(m.longestInterruption)) 最近=\(Self.duration(m.lastInterruptionDuration)) 进行中=\(ongoing)
         会话失败 \(failures) 最近=\(m.lastFailureCategory.isEmpty ? "无" : m.lastFailureCategory) 冷却剩余=\(Self.duration(cooldown))
         """
@@ -134,7 +135,8 @@ final class RecentEvents {
         // 同时覆盖中文 UI 文案与底层英文/十六进制事件，避免握手阶段被过滤掉。
         let keys = ["0x4301", "0x4300", "0xAA05", "0x1D02", "会话请求", "iAP2", "availability", "authentication", "identification",
                     "认证", "识别", "CarPlay 可用", "控制连接", "control connected", "首帧", "IPv4", "回连地址", "MFi", "停滞", "关键帧", "失败", "超时", "断开",
-                    "音频中断", "路由变化", "Audio health", "rejected", "underruns", "拒绝", "恢复", "会话", "MFi 身份"]
+                    "音频中断", "路由变化", "Audio health", "rejected", "underruns", "拒绝", "恢复", "会话", "MFi 身份",
+                    "帧投递", "实际发帧率", "空取", "平均响应", "视频包"]
         let filtered = events.filter { line in keys.contains { line.contains($0) } }
         return filtered.isEmpty ? "（暂无连接链路事件）" : filtered.suffix(80).joined(separator: "\n")
     }

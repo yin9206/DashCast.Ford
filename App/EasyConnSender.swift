@@ -177,6 +177,7 @@ final class EasyConnSender {
         received = 0; sent = 0; sentBytes = 0; lastStatus = 0; lastStatisticsLog = 0
         transcoder.reset(); inputFormatForLog = nil
         encodedFrames = 0; encodedBytes = 0; encodingStarted = ProcessInfo.processInfo.systemUptime
+        FrameDeliveryDiagnostics.shared.reset()
     }
     private func status(_ message: String, running: Bool = true, summary: String? = nil) {
         statusText = message
@@ -222,9 +223,10 @@ final class EasyConnSender {
     func healthSummary() -> String {
         queue.sync {
             let pulls = channels.values.filter { $0.port == 10920 }.reduce(0) { $0 + $1.receivedPackets }
-            let elapsed = max(0.001, ProcessInfo.processInfo.systemUptime - encodingStarted)
+            let now = ProcessInfo.processInfo.systemUptime
+            let elapsed = max(0.001, now - encodingStarted)
             let rate = String(format: "%.1f fps / %.0f bit/s", Double(encodedFrames) / elapsed, Double(encodedBytes * 8) / elapsed)
-            return "亿连连接=\(channels.count) 视频拉帧请求=\(pulls) 视频包=\(sent) 待发视频=\(h264Bytes)B 编码输出=\(encodedFrames)帧 运行均值=\(rate)"
+            return "亿连连接=\(channels.count) 视频拉帧请求=\(pulls) 视频包=\(sent) 待发视频=\(h264Bytes)B 编码输出=\(encodedFrames)帧 运行均值=\(rate)\n\(FrameDeliveryDiagnostics.shared.summary(now: now))"
         }
     }
     /// 仅记录 SPS 中的尺寸、编码档次和等级编号，不记录图像或完整参数集。
@@ -353,7 +355,7 @@ final class EasyConnSender {
             }
         }
     }
-    private func send(_ data: Data, id: UUID) {
+    private func send(_ data: Data, id: UUID, onDelivered: ((TimeInterval) -> Void)? = nil) {
         guard let channel = channels[id] else { return }
         guard channel.pending + data.count <= 8 * 1024 * 1024 else { fail("仪表读取过慢，发送队列已清理，请重新连接。"); return }
         channel.pending += data.count
@@ -369,7 +371,11 @@ final class EasyConnSender {
         channel.connection.send(content: data, completion: .contentProcessed { [weak self] error in
             guard let self, self.generation == run else { return }
             channel.pending -= data.count
-            if let error { self.fail("写入失败：\(error.localizedDescription)") }
+            if let error {
+                self.fail("写入失败：\(error.localizedDescription)")
+            } else {
+                onDelivered?(ProcessInfo.processInfo.systemUptime)
+            }
         })
     }
     private func handle(_ packet: EasyConnWire.Packet, id: UUID) throws {
@@ -521,12 +527,17 @@ final class EasyConnSender {
             }
         } else {
             guard command == 114, packet.body.isEmpty, started, capture != nil else { throw EasyConnWire.Failure.invalid("视频请求需在协商启动之后") }
+            let requestAt = ProcessInfo.processInfo.systemUptime
             let frame = h264.isEmpty ? Data() : h264.removeFirst()
             h264Bytes -= frame.count
             guard frame.count <= EasyConnWire.maxPayload else { throw EasyConnWire.Failure.invalid("视频帧超过 4MB") }
-            send(EasyConnWire.little(UInt32(frame.count)) + frame, id: id)
+            let isEmptyFrame = frame.isEmpty
+            FrameDeliveryDiagnostics.shared.notePull(empty: isEmptyFrame)
+            send(EasyConnWire.little(UInt32(frame.count)) + frame, id: id) { deliveredAt in
+                FrameDeliveryDiagnostics.shared.noteDelivered(requestAt: requestAt, deliveredAt: deliveredAt, empty: isEmptyFrame)
+            }
             guard channels[id] != nil else { return }
-            if !frame.isEmpty { sent += 1; sentBytes += frame.count }
+            if !isEmptyFrame { sent += 1; sentBytes += frame.count }
             reportStatistics()
         }
     }
@@ -601,10 +612,11 @@ final class EasyConnSender {
         let now = ProcessInfo.processInfo.systemUptime
         guard now - lastStatus >= 2 else { return }
         lastStatus = now
-        status("CarPlay 收帧 \(received) · 已发 \(sent) 帧 / \(sentBytes / 1024) KB\(sent == 0 ? " · 等待真实视频" : "")")
+        let fps = FrameDeliveryDiagnostics.shared.framesPerSecond(now: now)
+        status("实际 \(String(format: "%.1f", fps)) fps · 收帧 \(received) · 已发 \(sent) 帧 / \(sentBytes / 1024) KB\(sent == 0 ? " · 等待真实视频" : "")")
         if now - lastStatisticsLog >= 10 {
             lastStatisticsLog = now
-            log("收到 CarPlay \(received) 帧，已提交发送 \(sent) 个视频包 / \(sentBytes) 字节")
+            log("收到 CarPlay \(received) 帧，已提交发送 \(sent) 个视频包 / \(sentBytes) 字节；\(FrameDeliveryDiagnostics.shared.summary(now: now))")
         }
     }
     func resetVideo() {
