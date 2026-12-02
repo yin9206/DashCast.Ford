@@ -196,6 +196,21 @@ final class EasyConnSender {
         }
     }
     private func needKeyframe() { transcoder.requestKeyframe(); DispatchQueue.main.async { [weak self] in self?.onNeedsKeyframe?() } }
+    /// 将已解析的车机触点映射回 CarPlay 逻辑坐标并转发到接收端；映射依赖当前协商的采集与源尺寸。
+    private func relayTouch(_ touch: EasyConnWire.TouchEvent) {
+        let captureW = capture?.width ?? targetProfile.width
+        let captureH = capture?.height ?? targetProfile.height
+        let source = inputFormatForLog.map { CMVideoFormatDescriptionGetDimensions($0) } ?? sourceDimensions
+        guard let mapped = EasyConnWire.mapTouch(x: touch.x, y: touch.y, captureWidth: captureW, captureHeight: captureH,
+                                                 sourceWidth: Int(source.width), sourceHeight: Int(source.height)) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if touchLogCount < 10 || (touch.phase != .move && now - lastTouchLogTime >= 2) {
+            touchLogCount += 1; lastTouchLogTime = now
+            let action = touch.phase == .down ? "按下" : touch.phase == .move ? "移动" : "抬起"
+            log("车机触控 \(action) (\(touch.x),\(touch.y)) → CarPlay (\(mapped.x),\(mapped.y)) [车机=\(captureW)×\(captureH) 源=\(source.width)×\(source.height)]")
+        }
+        DispatchQueue.main.async { [weak self] in self?.onTouch?(mapped.x, mapped.y, touch.isDown) }
+    }
     private func invite(run: UUID) {
         guard invitation == nil else { return }
         let connection = NWConnection(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: invitationPort)!, using: .tcp)
@@ -356,19 +371,7 @@ final class EasyConnSender {
             } else if command == 0x70000000 { send(EasyConnWire.business(0x70000001, extra: packet.extra), id: id) }
             else if command != 0x70000001 {
                 if command == 0x40010, let touch = EasyConnWire.touchEvent(from: packet) {
-                    let captureW = capture?.width ?? targetProfile.width
-                    let captureH = capture?.height ?? targetProfile.height
-                    let source = inputFormatForLog.map { CMVideoFormatDescriptionGetDimensions($0) } ?? sourceDimensions
-                    if let mapped = EasyConnWire.mapTouch(x: touch.x, y: touch.y, captureWidth: captureW, captureHeight: captureH,
-                                                          sourceWidth: Int(source.width), sourceHeight: Int(source.height)) {
-                        let now = ProcessInfo.processInfo.systemUptime
-                        if touchLogCount < 10 || (touch.phase != .move && now - lastTouchLogTime >= 2) {
-                            touchLogCount += 1; lastTouchLogTime = now
-                            let action = touch.phase == .down ? "按下" : touch.phase == .move ? "移动" : "抬起"
-                            log("车机触控 \(action) (\(touch.x),\(touch.y)) → CarPlay (\(mapped.x),\(mapped.y)) [车机=\(captureW)×\(captureH) 源=\(source.width)×\(source.height)]")
-                        }
-                        DispatchQueue.main.async { [weak self] in self?.onTouch?(mapped.x, mapped.y, touch.isDown) }
-                    }
+                    relayTouch(touch)
                     return
                 }
                 let observation = EasyConnWire.observeBusiness(packet)
@@ -433,10 +436,17 @@ final class EasyConnSender {
                 status("已协商，等待仪表拉取真实 CarPlay 视频…")
             } else if command == 32, channel.phase >= 3 {
                 // 车机屏幕触摸事件上报：车机声明 supportScreenTouch=true / touchMode=1 时，
-                // 用户点按仪表屏会在控制通道发来 0x0020（约 18 字节触点数据）。
-                // 触摸回传 CarPlay 尚未实现，这里必须忽略而不是断开——
-                // 旧逻辑把它当「不支持的命令」抛出，一点屏幕整个会话就断。
-                log(String(format: "收到车机屏幕触摸事件 bytes=%d；触摸回传未实现，已忽略（不影响会话）。", packet.body.count))
+                // 用户点按仪表屏会在控制通道 phase=3 发来 0x0020（实测 18 字节触点数据）。
+                // 旧逻辑把它当「不支持的命令」抛出，一点屏幕整个会话就断；现在解析并转发到
+                // CarPlay 输入，解析不出也只是记录原始字节，不影响会话。
+                let width = capture?.width ?? targetProfile.width
+                let height = capture?.height ?? targetProfile.height
+                if let touch = EasyConnWire.screenTouchEvent(from: packet, boundsWidth: width, boundsHeight: height) {
+                    relayTouch(touch)
+                } else if touchLogCount < 10 {
+                    touchLogCount += 1
+                    log(String(format: "车机屏幕触摸事件格式待确认 bytes=%d 原始字节=%@；已忽略（不影响会话）。", packet.body.count, EasyConnWire.rawTouchDiagnostic(packet.body)))
+                }
             } else {
                 let detail = String(format: "cmd=0x%04X bytes=%d phase=%d expected=%@", command, packet.body.count, channel.phase, expectedControlCommand(channel.phase))
                 throw EasyConnWire.Failure.invalid("控制命令或配置顺序不支持：" + detail)

@@ -252,6 +252,18 @@ enum EasyConnSmoke {
             precondition(EasyConnWire.observeBusiness(.init(command: command, body: Data())).reply == nil)
         }
         precondition(EasyConnWire.observeBusiness(.init(command: 0x105F0, body: Data())).reply == 0x80000010)
+        let screenDownBody = EasyConnWire.little(0) + EasyConnWire.little(1008) + EasyConnWire.little(378) + EasyConnWire.little(0) + EasyConnWire.little(0, count: 2)
+        let screenDown = EasyConnWire.screenTouchEvent(from: .init(command: 0x0020, body: screenDownBody), boundsWidth: 1908, boundsHeight: 672)
+        precondition(screenDown == EasyConnWire.TouchEvent(phase: .down, x: 1008, y: 378, slot: 0))
+        let screenUpBody = EasyConnWire.little(1) + EasyConnWire.little(1008) + EasyConnWire.little(378) + EasyConnWire.little(0) + EasyConnWire.little(0, count: 2)
+        precondition(EasyConnWire.screenTouchEvent(from: .init(command: 0x0020, body: screenUpBody), boundsWidth: 1908, boundsHeight: 672)?.isDown == false)
+        let screenMoveBody = EasyConnWire.little(2) + EasyConnWire.little(1907) + EasyConnWire.little(671) + EasyConnWire.little(0) + EasyConnWire.little(0, count: 2)
+        precondition(EasyConnWire.screenTouchEvent(from: .init(command: 0x0020, body: screenMoveBody), boundsWidth: 1908, boundsHeight: 672)?.phase == .move)
+        precondition(EasyConnWire.screenTouchEvent(from: .init(command: 0x0020, body: EasyConnWire.little(5) + Data(count: 14)), boundsWidth: 1908, boundsHeight: 672) == nil)
+        precondition(EasyConnWire.screenTouchEvent(from: .init(command: 0x0020, body: EasyConnWire.little(0) + EasyConnWire.little(1908) + Data(count: 10)), boundsWidth: 1908, boundsHeight: 672) == nil)
+        precondition(EasyConnWire.screenTouchEvent(from: .init(command: 0x0020, body: screenDownBody + Data([4, 0])), boundsWidth: 1908, boundsHeight: 672) == nil)
+        precondition(EasyConnWire.screenTouchEvent(from: .init(command: 0x0020, body: Data(count: 10)), boundsWidth: 1908, boundsHeight: 672) == nil)
+        precondition(EasyConnWire.rawTouchDiagnostic(Data([1, 2, 255])) == "01 02 FF")
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tds-log-smoke-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let fileLog = DiagnosticFileLog(directory: folder)

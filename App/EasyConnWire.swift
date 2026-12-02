@@ -29,6 +29,11 @@ enum EasyConnWire {
         let reply: UInt32?
     }
 
+    /// 未识别格式的触点正文按十六进制输出（仅坐标类数值，不含密钥或媒体数据），供实机日志比对协议格式。
+    static func rawTouchDiagnostic(_ data: Data) -> String {
+        data.prefix(64).map { String(format: "%02X", $0) }.joined(separator: " ")
+    }
+
     /// 解析标准 10 字节 0x40010 单指触摸事件；按键事件（keyCode != 0）与多指副触点返回 nil。
     static func touchEvent(from packet: Packet) -> TouchEvent? {
         guard packet.command == 0x40010, packet.body.count == 10 else { return nil }
@@ -44,6 +49,28 @@ enum EasyConnWire {
         case 2: phase = .move
         case 1, 3: phase = .up
         default: return nil
+        }
+        return TouchEvent(phase: phase, x: x, y: y, slot: slot)
+    }
+
+    /// 解析控制通道 0x0020 车机屏幕触摸事件。该命令官方未公开，实测 18 字节；
+    /// 按亿连控制通道的 u32 字段风格解析：动作 u32、x u32、y u32、触点号 u32、键值 u16。
+    /// 只有动作取值合法、坐标都落在车机分辨率范围内才认为解析成立；
+    /// 否则返回 nil，由调用方记录原始字节，待实机日志确认真实格式后再调整。
+    static func screenTouchEvent(from packet: Packet, boundsWidth: Int, boundsHeight: Int) -> TouchEvent? {
+        guard packet.command == 0x0020, packet.body.count == 18, boundsWidth > 0, boundsHeight > 0 else { return nil }
+        let action = Int(integer(packet.body, 0))
+        let x = Int(integer(packet.body, 4))
+        let y = Int(integer(packet.body, 8))
+        let slot = Int(integer(packet.body, 12))
+        let keyCode = Int(integer(packet.body, 16, 2))
+        guard (0...3).contains(action), keyCode == 0, (0...9).contains(slot),
+              x < boundsWidth, y < boundsHeight else { return nil }
+        let phase: TouchEvent.Phase
+        switch action {
+        case 0: phase = .down
+        case 2: phase = .move
+        default: phase = .up
         }
         return TouchEvent(phase: phase, x: x, y: y, slot: slot)
     }
