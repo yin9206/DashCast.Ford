@@ -73,6 +73,7 @@ final class FrameDeliveryDiagnostics {
     }
 
     private func framesPerSecondLocked(now: TimeInterval) -> Double {
+        trimLocked(now: now)
         guard deliveredTimes.count >= 2, let first = deliveredTimes.first else { return 0 }
         let span = now - first
         guard span > 0 else { return 0 }
