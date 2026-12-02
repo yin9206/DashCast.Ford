@@ -59,6 +59,8 @@ final class EasyConnSender {
     private var touchLogCount = 0
     private var lastTouchLogTime = TimeInterval(0)
     private var heartbeat: DispatchSourceTimer?
+    private var pathMonitor: NWPathMonitor?
+    private var hotspotLostAt: TimeInterval?
     private var statusText = "等待开始 H.264 投屏"
     private let slots = DispatchSemaphore(value: 6)
     var onLog: ((String) -> Void)?
@@ -94,24 +96,68 @@ final class EasyConnSender {
                 self.setConnectionState(.connecting)
                 let run = self.generation
                 self.status("正在准备手机投屏端口…", running: true)
+                // 对照 MyCarplay 1.9.1 build58 的「正等待旧监听释放」：断开后立即重连时，
+                // 旧 NWListener 释放有延迟，端口可能短暂占用；这里带退避重试而不是直接失败。
                 for port: UInt16 in [10922, 10921, 10920] {
-                    let listener = try NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: port)!)
-                    self.listeners[port] = listener
-                    listener.stateUpdateHandler = { [weak self] state in
-                        guard let self, self.generation == run else { return }
-                        if case .ready = state {
-                            self.ready.insert(port)
-                            if self.ready.count == 3 { self.invite(run: run) }
-                        } else if case .failed(let error) = state { self.fail("手机端口 \(port) 无法监听：\(error.localizedDescription)") }
-                    }
-                    listener.newConnectionHandler = { [weak self] in self?.accept($0, port: port, run: run) }
-                    listener.start(queue: self.queue)
+                    self.openListener(port: port, run: run, attempt: 1)
                 }
+                // 对照 build58 的 fordHotspotMonitor：会话期间监控 Wi-Fi 通路，热点丢失/恢复都有记录。
+                let monitor = NWPathMonitor(requiredInterfaceType: .wifi)
+                monitor.pathUpdateHandler = { [weak self] path in
+                    self?.queue.async { [weak self] in self?.handlePathChangeOnQueue(path) }
+                }
+                monitor.start(queue: self.queue)
+                pathMonitor = monitor
                 self.queue.asyncAfter(deadline: .now() + 25) { [weak self] in
                     guard let self, self.generation == run, self.connectionState != .connected else { return }
                     self.fail("协商超时：请确认仪表正在等待连接、两端同网且防火墙允许访问。")
                 }
             } catch { self.fail(error.localizedDescription) }
+        }
+    }
+    /// 打开单个投屏端口；地址被占用时按 0.5/1/1.5 秒退避重试，等待旧监听释放。
+    private func openListener(port: UInt16, run: UUID, attempt: Int) {
+        guard generation == run, listeners[port] == nil else { return }
+        let listener = NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: port)!)
+        listeners[port] = listener
+        listener.stateUpdateHandler = { [weak self] state in
+            guard let self, self.generation == run else { return }
+            if case .ready = state {
+                if attempt > 1 { self.log("手机端口 \(port) 第 \(attempt) 次尝试后监听就绪。") }
+                self.ready.insert(port)
+                if self.ready.count == 3 { self.invite(run: run) }
+            } else if case .failed(let error) = state {
+                if attempt < 4, Self.isAddressBusy(error) {
+                    self.log("手机端口 \(port) 暂不可用，正等待旧监听释放…（重试 \(attempt)/3）")
+                    self.listeners[port] = nil; listener.cancel()
+                    self.queue.asyncAfter(deadline: .now() + Double(attempt) * 0.5) { [weak self] in
+                        guard let self, self.generation == run, self.listeners[port] == nil else { return }
+                        self.openListener(port: port, run: run, attempt: attempt + 1)
+                    }
+                } else {
+                    self.fail("手机端口 \(port) 无法监听：\(error.localizedDescription)")
+                }
+            }
+        }
+        listener.newConnectionHandler = { [weak self] in self?.accept($0, port: port, run: run) }
+        listener.start(queue: self.queue)
+    }
+    private static func isAddressBusy(_ error: NWError) -> Bool {
+        if case .posix(let code) = error { return code == .EADDRINUSE || code == .EACCES }
+        return false
+    }
+    /// Wi-Fi 通路变化只记录转换事件；不主动断会话，真实 TCP 断开仍由各通道自行上报。
+    private func handlePathChangeOnQueue(_ path: NWPath) {
+        guard connectionState != .disconnected else { return }
+        if path.status == .unsatisfied || path.status == .requiresConnection {
+            guard hotspotLostAt == nil else { return }
+            hotspotLostAt = ProcessInfo.processInfo.systemUptime
+            log("车机 Wi-Fi 已丢失；会话状态保留，网络恢复后若 TCP 已断开需重新发起投屏。")
+            status("网络已断开", running: false, summary: "连接异常")
+        } else if let lost = hotspotLostAt {
+            hotspotLostAt = nil
+            let seconds = ProcessInfo.processInfo.systemUptime - lost
+            log(String(format: "车机网络已恢复（丢失 %.0f 秒）；TCP 会话若已断开请重新开始投屏。", seconds))
         }
     }
     func stop() { queue.async { [weak self] in self?.stopOnQueue(); self?.status("仪表已断开", running: false) } }
@@ -122,6 +168,7 @@ final class EasyConnSender {
         generation = UUID(); configurationID = UUID(); weatherPending = false
         setConnectionState(.disconnected)
         heartbeat?.cancel(); heartbeat = nil
+        pathMonitor?.cancel(); pathMonitor = nil; hotspotLostAt = nil
         invitation?.cancel(); invitation = nil; invitationBuffer = Data()
         listeners.values.forEach { $0.cancel() }; listeners = [:]; ready = []
         channels.values.forEach { $0.connection.cancel() }; channels = [:]

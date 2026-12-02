@@ -163,6 +163,8 @@ final class CarPlayMediaSession {
             guard let self, let connection, self.event === connection else { return }
             self.logEventDiagnostics(reason: "Event channel closed", force: true)
             self.event = nil; self.eventCipher = nil
+            // 视频与音频通道不受影响；监听器仍在，手机重建事件通道后触摸回传与关键帧请求自动恢复。
+            self.onLog?("事件通道已断开；视频音频继续输出，手机重连事件通道后触摸回传自动恢复。")
         }
         connection.start()
     }
