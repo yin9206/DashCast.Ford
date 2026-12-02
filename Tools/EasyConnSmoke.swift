@@ -264,6 +264,11 @@ enum EasyConnSmoke {
         precondition(EasyConnWire.screenTouchEvent(from: .init(command: 0x0020, body: screenDownBody + Data([4, 0])), boundsWidth: 1908, boundsHeight: 672) == nil)
         precondition(EasyConnWire.screenTouchEvent(from: .init(command: 0x0020, body: Data(count: 10)), boundsWidth: 1908, boundsHeight: 672) == nil)
         precondition(EasyConnWire.rawTouchDiagnostic(Data([1, 2, 255])) == "01 02 FF")
+        // 福特触控坐标空间回退：车机分辨率下越界的触点应命中 800×448 空间
+        precondition(EasyConnWire.fordTouchBounds.width == 800 && EasyConnWire.fordTouchBounds.height == 448)
+        let fordBody = EasyConnWire.little(0) + EasyConnWire.little(799) + EasyConnWire.little(447) + EasyConnWire.little(0) + EasyConnWire.little(0, count: 2)
+        precondition(EasyConnWire.screenTouchEvent(from: .init(command: 0x0020, body: fordBody), boundsWidth: 1908, boundsHeight: 672) == nil)
+        precondition(EasyConnWire.screenTouchEvent(from: .init(command: 0x0020, body: fordBody), boundsWidth: EasyConnWire.fordTouchBounds.width, boundsHeight: EasyConnWire.fordTouchBounds.height) == EasyConnWire.TouchEvent(phase: .down, x: 799, y: 447, slot: 0))
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("tds-log-smoke-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let fileLog = DiagnosticFileLog(directory: folder)

@@ -243,10 +243,11 @@ final class EasyConnSender {
         }
     }
     private func needKeyframe() { transcoder.requestKeyframe(); DispatchQueue.main.async { [weak self] in self?.onNeedsKeyframe?() } }
-    /// 将已解析的车机触点映射回 CarPlay 逻辑坐标并转发到接收端；映射依赖当前协商的采集与源尺寸。
-    private func relayTouch(_ touch: EasyConnWire.TouchEvent) {
-        let captureW = capture?.width ?? targetProfile.width
-        let captureH = capture?.height ?? targetProfile.height
+    /// 将已解析的车机触点映射回 CarPlay 逻辑坐标并转发到接收端；
+    /// captureWidth/captureHeight 未传时依赖当前协商的采集与源尺寸（0x40010 业务触摸走默认路径）。
+    private func relayTouch(_ touch: EasyConnWire.TouchEvent, captureWidth: Int? = nil, captureHeight: Int? = nil) {
+        let captureW = captureWidth ?? capture?.width ?? targetProfile.width
+        let captureH = captureHeight ?? capture?.height ?? targetProfile.height
         let source = inputFormatForLog.map { CMVideoFormatDescriptionGetDimensions($0) } ?? sourceDimensions
         guard let mapped = EasyConnWire.mapTouch(x: touch.x, y: touch.y, captureWidth: captureW, captureHeight: captureH,
                                                  sourceWidth: Int(source.width), sourceHeight: Int(source.height)) else { return }
@@ -486,10 +487,18 @@ final class EasyConnSender {
                 // 用户点按仪表屏会在控制通道 phase=3 发来 0x0020（实测 18 字节触点数据）。
                 // 旧逻辑把它当「不支持的命令」抛出，一点屏幕整个会话就断；现在解析并转发到
                 // CarPlay 输入，解析不出也只是记录原始字节，不影响会话。
+                // 坐标空间按顺序尝试：车机协商分辨率 → 福特触控空间 800×448（MyCarplay 反汇编情报）。
                 let width = capture?.width ?? targetProfile.width
                 let height = capture?.height ?? targetProfile.height
-                if let touch = EasyConnWire.screenTouchEvent(from: packet, boundsWidth: width, boundsHeight: height) {
-                    relayTouch(touch)
+                var parsed: (touch: EasyConnWire.TouchEvent, w: Int, h: Int)?
+                if let t = EasyConnWire.screenTouchEvent(from: packet, boundsWidth: width, boundsHeight: height) {
+                    parsed = (t, width, height)
+                } else if let t = EasyConnWire.screenTouchEvent(from: packet,
+                            boundsWidth: EasyConnWire.fordTouchBounds.width, boundsHeight: EasyConnWire.fordTouchBounds.height) {
+                    parsed = (t, EasyConnWire.fordTouchBounds.width, EasyConnWire.fordTouchBounds.height)
+                }
+                if let parsed {
+                    relayTouch(parsed.touch, captureWidth: parsed.w, captureHeight: parsed.h)
                 } else if touchLogCount < 10 {
                     touchLogCount += 1
                     log(String(format: "车机屏幕触摸事件格式待确认 bytes=%d 原始字节=%@；已忽略（不影响会话）。", packet.body.count, EasyConnWire.rawTouchDiagnostic(packet.body)))
