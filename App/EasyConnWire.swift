@@ -59,17 +59,21 @@ enum EasyConnWire {
 
     /// 解析控制通道 0x0020 车机屏幕触摸事件。该命令官方未公开，实测 18 字节；
     /// 按亿连控制通道的 u32 字段风格解析：动作 u32、x u32、y u32、触点号 u32、键值 u16。
-    /// 只有动作取值合法、坐标都落在车机分辨率范围内才认为解析成立；
-    /// 否则返回 nil，由调用方记录原始字节，待实机日志确认真实格式后再调整。
-    static func screenTouchEvent(from packet: Packet, boundsWidth: Int, boundsHeight: Int) -> TouchEvent? {
-        guard packet.command == 0x0020, packet.body.count == 18, boundsWidth > 0, boundsHeight > 0 else { return nil }
+    /// 只校验格式本身（长度/动作/键值/触点号/坐标绝对上限），不再用视频编码尺寸裁剪坐标——
+    /// 触点坐标空间是「车机屏幕显示区域」，与「视频编码尺寸」是两个不同概念：车机屏幕物理分辨率
+    /// 可能大于它请求的视频尺寸（例如屏幕 1920×720、视频 800×384），此时用编码尺寸做边界校验
+    /// 会把大片合法触摸判为格式错误直接丢弃，正是「分辨率不同导致点屏幕没反应」的根因。
+    /// 坐标空间的归一化统一交给 relayTouch 处理，这里不做任何基于分辨率的取舍。
+    static let maxTouchCoordinate = 16384
+    static func screenTouchEvent(from packet: Packet) -> TouchEvent? {
+        guard packet.command == 0x0020, packet.body.count == 18 else { return nil }
         let action = Int(integer(packet.body, 0))
         let x = Int(integer(packet.body, 4))
         let y = Int(integer(packet.body, 8))
         let slot = Int(integer(packet.body, 12))
         let keyCode = Int(integer(packet.body, 16, 2))
         guard (0...3).contains(action), keyCode == 0, (0...9).contains(slot),
-              x < boundsWidth, y < boundsHeight else { return nil }
+              (0..<maxTouchCoordinate).contains(x), (0..<maxTouchCoordinate).contains(y) else { return nil }
         let phase: TouchEvent.Phase
         switch action {
         case 0: phase = .down

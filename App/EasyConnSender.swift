@@ -243,19 +243,38 @@ final class EasyConnSender {
         }
     }
     private func needKeyframe() { transcoder.requestKeyframe(); DispatchQueue.main.async { [weak self] in self?.onNeedsKeyframe?() } }
-    /// 将已解析的车机触点映射回 CarPlay 逻辑坐标并转发到接收端；
-    /// captureWidth/captureHeight 未传时依赖当前协商的采集与源尺寸（0x40010 业务触摸走默认路径）。
-    private func relayTouch(_ touch: EasyConnWire.TouchEvent, captureWidth: Int? = nil, captureHeight: Int? = nil) {
-        let captureW = captureWidth ?? capture?.width ?? targetProfile.width
-        let captureH = captureHeight ?? capture?.height ?? targetProfile.height
+    /// 车机触点所在的「屏幕显示坐标空间」尺寸估计。可能与视频编码尺寸不同：
+    /// 车机屏幕物理分辨率常常大于它请求的视频尺寸，触点按屏幕坐标上报。
+    /// 会话内一旦由越界触点推断出更大的空间就锁定，避免同一会话坐标基准来回跳变。
+    private var touchSpaceWidth = 0
+    private var touchSpaceHeight = 0
+    /// 坐标空间扩张上限（覆盖 4K），防止异常越界触点把基准撑到荒谬值污染后续所有映射。
+    private static let maxTouchSpace = 4096
+
+    /// 将已解析的车机触点映射回 CarPlay 逻辑坐标并转发到接收端。
+    /// 基准空间取「视频编码尺寸」「福特触控空间」「已锁定屏幕空间」的较大者；
+    /// 只有当触点明确超出该基准时才按观测上界扩张并锁定，保证屏幕分辨率大于视频尺寸时仍能映射而不丢点。
+    private func relayTouch(_ touch: EasyConnWire.TouchEvent) {
+        let encodeW = capture?.width ?? targetProfile.width
+        let encodeH = capture?.height ?? targetProfile.height
+        let baseW = max(encodeW, EasyConnWire.fordTouchBounds.width)
+        let baseH = max(encodeH, EasyConnWire.fordTouchBounds.height)
+        // 基准至少覆盖已知候选；触点明确超出时才扩张（正常触点不触发，避免基准漂移）。
+        touchSpaceWidth = max(touchSpaceWidth, baseW)
+        touchSpaceHeight = max(touchSpaceHeight, baseH)
+        if touch.x >= touchSpaceWidth || touch.y >= touchSpaceHeight {
+            let limit = Self.maxTouchSpace
+            touchSpaceWidth = min(max(touchSpaceWidth, touch.x + 1, baseW), limit)
+            touchSpaceHeight = min(max(touchSpaceHeight, touch.y + 1, baseH), limit)
+        }
         let source = inputFormatForLog.map { CMVideoFormatDescriptionGetDimensions($0) } ?? sourceDimensions
-        guard let mapped = EasyConnWire.mapTouch(x: touch.x, y: touch.y, captureWidth: captureW, captureHeight: captureH,
+        guard let mapped = EasyConnWire.mapTouch(x: touch.x, y: touch.y, captureWidth: touchSpaceWidth, captureHeight: touchSpaceHeight,
                                                  sourceWidth: Int(source.width), sourceHeight: Int(source.height)) else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if touchLogCount < 10 || (touch.phase != .move && now - lastTouchLogTime >= 2) {
             touchLogCount += 1; lastTouchLogTime = now
             let action = touch.phase == .down ? "按下" : touch.phase == .move ? "移动" : "抬起"
-            log("车机触控 \(action) (\(touch.x),\(touch.y)) → CarPlay (\(mapped.x),\(mapped.y)) [车机=\(captureW)×\(captureH) 源=\(source.width)×\(source.height)]")
+            log("车机触控 \(action) (\(touch.x),\(touch.y)) → CarPlay (\(mapped.x),\(mapped.y)) [屏幕空间=\(touchSpaceWidth)×\(touchSpaceHeight) 视频=\(encodeW)×\(encodeH) 源=\(source.width)×\(source.height)]")
         }
         DispatchQueue.main.async { [weak self] in self?.onTouch?(mapped.x, mapped.y, touch.isDown) }
     }
@@ -454,6 +473,8 @@ final class EasyConnSender {
                 transcoder.configure(negotiated)
                 configuredDimensions = CMVideoDimensions(width: Int32(negotiated.width), height: Int32(negotiated.height))
                 capture = config; configurationID = UUID(); h264 = []; h264Bytes = 0; awaitingKeyframe = true
+                // 分辨率可能随新配置变化，清空触点空间估计，让下一触点按新尺寸重新锁定。
+                touchSpaceWidth = 0; touchSpaceHeight = 0
                 if sizeChanged {
                     startupGOP = []; startupBytes = 0
                     dimensions = CMVideoDimensions(width: 0, height: 0); sourceFormat = nil
@@ -487,18 +508,9 @@ final class EasyConnSender {
                 // 用户点按仪表屏会在控制通道 phase=3 发来 0x0020（实测 18 字节触点数据）。
                 // 旧逻辑把它当「不支持的命令」抛出，一点屏幕整个会话就断；现在解析并转发到
                 // CarPlay 输入，解析不出也只是记录原始字节，不影响会话。
-                // 坐标空间按顺序尝试：车机协商分辨率 → 福特触控空间 800×448（MyCarplay 反汇编情报）。
-                let width = capture?.width ?? targetProfile.width
-                let height = capture?.height ?? targetProfile.height
-                var parsed: (touch: EasyConnWire.TouchEvent, w: Int, h: Int)?
-                if let t = EasyConnWire.screenTouchEvent(from: packet, boundsWidth: width, boundsHeight: height) {
-                    parsed = (t, width, height)
-                } else if let t = EasyConnWire.screenTouchEvent(from: packet,
-                            boundsWidth: EasyConnWire.fordTouchBounds.width, boundsHeight: EasyConnWire.fordTouchBounds.height) {
-                    parsed = (t, EasyConnWire.fordTouchBounds.width, EasyConnWire.fordTouchBounds.height)
-                }
-                if let parsed {
-                    relayTouch(parsed.touch, captureWidth: parsed.w, captureHeight: parsed.h)
+                // 只做格式校验，坐标空间归一化统一在 relayTouch（会话级自适应）。
+                if let touch = EasyConnWire.screenTouchEvent(from: packet) {
+                    relayTouch(touch)
                 } else if touchLogCount < 10 {
                     touchLogCount += 1
                     log(String(format: "车机屏幕触摸事件格式待确认 bytes=%d 原始字节=%@；已忽略（不影响会话）。", packet.body.count, EasyConnWire.rawTouchDiagnostic(packet.body)))
@@ -603,6 +615,7 @@ final class EasyConnSender {
         dimensions = CMVideoDimensions(width: 0, height: 0); sourceFormat = nil
         startupGOP = []; startupBytes = 0; usingPlaceholder = false
         inputFormatForLog = nil; lastPlaceholderInput = nil; transcoder.reset()
+        touchSpaceWidth = 0; touchSpaceHeight = 0
     }
     /// 占位帧不受实时视频丢帧限流影响；缓存供首次协商，只向已启动接收端发送一次。
     func enqueuePlaceholder(_ sample: CMSampleBuffer) {
