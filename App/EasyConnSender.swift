@@ -431,6 +431,12 @@ final class EasyConnSender {
             } else if command == 112, channel.phase == 2 {
                 started = true; channel.phase = 3; send(EasyConnWire.control(113), id: id)
                 status("已协商，等待仪表拉取真实 CarPlay 视频…")
+            } else if command == 32, channel.phase >= 3 {
+                // 车机屏幕触摸事件上报：车机声明 supportScreenTouch=true / touchMode=1 时，
+                // 用户点按仪表屏会在控制通道发来 0x0020（约 18 字节触点数据）。
+                // 触摸回传 CarPlay 尚未实现，这里必须忽略而不是断开——
+                // 旧逻辑把它当「不支持的命令」抛出，一点屏幕整个会话就断。
+                log(String(format: "收到车机屏幕触摸事件 bytes=%d；触摸回传未实现，已忽略（不影响会话）。", packet.body.count))
             } else {
                 let detail = String(format: "cmd=0x%04X bytes=%d phase=%d expected=%@", command, packet.body.count, channel.phase, expectedControlCommand(channel.phase))
                 throw EasyConnWire.Failure.invalid("控制命令或配置顺序不支持：" + detail)
