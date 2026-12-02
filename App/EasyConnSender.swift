@@ -115,10 +115,16 @@ final class EasyConnSender {
             } catch { self.fail(error.localizedDescription) }
         }
     }
-    /// 打开单个投屏端口；地址被占用时按 0.5/1/1.5 秒退避重试，等待旧监听释放。
+    /// 打开单个投屏端口；构造失败或地址被占用时按 0.5/1/1.5 秒退避重试，等待旧监听释放。
     private func openListener(port: UInt16, run: UUID, attempt: Int) {
         guard generation == run, listeners[port] == nil else { return }
-        let listener = NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: port)!)
+        let listener: NWListener
+        do {
+            listener = try NWListener(using: .tcp, on: NWEndpoint.Port(rawValue: port)!)
+        } catch {
+            retryOrFail(port: port, run: run, attempt: attempt, message: "端口 \(port) 创建监听失败：\(error.localizedDescription)")
+            return
+        }
         listeners[port] = listener
         listener.stateUpdateHandler = { [weak self] state in
             guard let self, self.generation == run else { return }
@@ -128,12 +134,8 @@ final class EasyConnSender {
                 if self.ready.count == 3 { self.invite(run: run) }
             } else if case .failed(let error) = state {
                 if attempt < 4, Self.isAddressBusy(error) {
-                    self.log("手机端口 \(port) 暂不可用，正等待旧监听释放…（重试 \(attempt)/3）")
-                    self.listeners[port] = nil; listener.cancel()
-                    self.queue.asyncAfter(deadline: .now() + Double(attempt) * 0.5) { [weak self] in
-                        guard let self, self.generation == run, self.listeners[port] == nil else { return }
-                        self.openListener(port: port, run: run, attempt: attempt + 1)
-                    }
+                    self.retryOrFail(port: port, run: run, attempt: attempt,
+                                     message: "手机端口 \(port) 暂不可用，正等待旧监听释放…（重试 \(attempt)/3）")
                 } else {
                     self.fail("手机端口 \(port) 无法监听：\(error.localizedDescription)")
                 }
@@ -141,6 +143,16 @@ final class EasyConnSender {
         }
         listener.newConnectionHandler = { [weak self] in self?.accept($0, port: port, run: run) }
         listener.start(queue: self.queue)
+    }
+    /// 端口监听失败后的退避重试：0.5s × attempt 递增，最多 3 次重试后放弃并报错。
+    private func retryOrFail(port: UInt16, run: UUID, attempt: Int, message: String) {
+        guard attempt < 4 else { fail("手机端口 \(port) 多次重试后仍无法监听。"); return }
+        log(message)
+        if let old = listeners[port] { old.cancel(); listeners[port] = nil }
+        queue.asyncAfter(deadline: .now() + Double(attempt) * 0.5) { [weak self] in
+            guard let self, self.generation == run, self.listeners[port] == nil else { return }
+            self.openListener(port: port, run: run, attempt: attempt + 1)
+        }
     }
     private static func isAddressBusy(_ error: NWError) -> Bool {
         if case .posix(let code) = error { return code == .EADDRINUSE || code == .EACCES }
